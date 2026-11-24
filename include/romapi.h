@@ -5,8 +5,9 @@
  * Los programas standalone pueden llamar estas funciones sin incluir
  * las librerias, ahorrando espacio en RAM.
  * 
- * JUMP TABLE: $BF00 - $BFED (38 funciones)
- * MAGIC:      $BF84 - "ROMAPI" v2.4
+ * JUMP TABLE: $BF00 - $BF86 (45 funciones)
+ * MAGIC:      $BF87 - "ROMAPI" (7 bytes, verificado en v2.8.0)
+ * VIDEO:      $BE40 - "VC" + tabla de 50 funciones (v2.8.0+, ver seccion 4)
  * 
  * 
  *   CONVENCIN DE LLAMADA (CC65):                         
@@ -33,7 +34,7 @@
  * $BF15     uart_init()        fastcall
  * $BF18     uart_putc(c)       fastcall  c en A
  * $BF1B     uart_getc()        fastcall  retorna en A
- * $BF1E     uart_puts(str)     fastcall  str en AX
+ * $BF1E     uart_puts(str)     fastcall  str en AX  [ZP] ptr1, destruye Y
  * $BF21     uart_rx_ready()    fastcall  retorna status en A
  * $BF24     uart_tx_ready()    fastcall  retorna status en A
  * $BF27     mfs_read_ext       [ZP]      $F0=buf, $F2=len
@@ -65,11 +66,55 @@
  * $BF75     sd_write_sector    [ZP]      $F0=sector(32b), $F4=buf
  * $BF78     sd_is_ready()      fastcall
  * $BF7B     sd_get_type()      fastcall
- * $BF84     Magic "ROMAPI"     -         Identificador + version
+ * $BF7E     mfs_load_file      [ZP]      $F4=name, $F6=addr
+ * $BF81     mfs_load_run       [ZP]      $F4=name, $F6=addr
+ * $BF84     mfs_seek(offset)   fastcall  offset en AX
+ * $BF87     Magic "ROMAPI"     -         Identificador + version
  * 
  * NOTA: i2c_write ($BF6C) e i2c_read ($BF6F) usan stack CC65.
  *       No tienen wrapper ZP. Desde programas externos, usar
  *       las funciones byte-level: start/stop/write_byte/read_byte.
+ *
+ * ===========================================================================
+ * PRESERVACION DE REGISTROS
+ * ===========================================================================
+ *
+ * Ninguna entrada de la jump table guarda y restaura los registros del
+ * llamante. Se comportan como funciones CC65 normales ("fastcall"):
+ *
+ *   A, X  -> SON DE RETORNO. Se destruyen siempre. Nunca asumir que
+ *            conservan su valor tras la llamada.
+ *   Y     -> NO esta garantizado. uart_puts lo usa como indice y termina
+ *            con Y = longitud de la cadena. Guardar antes si se necesita.
+ *   P     -> puede cambiar (las rutinas lo consultan con AND/BEQ).
+ *
+ * ZERO PAGE: las rutinas del monitor usan la zero page del runtime CC65
+ * (ptr1 = $16, ptr2 = $18, tmp1 = $1E, sreg = $10...). En concreto:
+ *
+ *   uart_puts ($BF1E) escribe ptr1 y ptr1+1.  <- CUIDADO
+ *   mfs_read ($BF09), mfs_read_ext ($BF27) usan $F0-$F3.
+ *   mfs_list ($BF12), mfs_create ($BF3C), mfs_write ($BF3F),
+ *   mfs_load_file ($BF7E), mfs_load_run ($BF81),
+ *   sd_read_sector ($BF72), sd_write_sector ($BF75)
+ *   usan $F4-$F7.
+ *
+ * CONSECUENCIA PRACTICA: no interrumpir una expresion C que este usando
+ * un puntero y llamar a la ROM API en medio. Con CC65 lo normal es seguro
+ * porque cada funcion se evalua por separado:
+ *
+ *     rom_uart_puts("hola");   // ok: nada pendiente en ptr1
+ *     x = *p;                  // p se carga en A/X justo antes de usarse
+ *
+ * Lo que NO hay que hacer es llamar a una funcion de la ROM dentro de una
+ * expresion que mantenga un puntero vivo en ptr1, ni confiar en Y despues
+ * de uart_puts.
+ *
+ * Las funciones que solo leen hardware y devuelven un byte
+ * (uart_rx_ready, uart_tx_ready, spi_receive, sd_is_ready...)
+ * no tocan zero page: solo destruyen A y X.
+ *
+ * RECOMENDACION: si un programa necesitaba Y o el puntero despues de
+ * llamar a uart_puts, guardarlos o usar una copia propia.
  */
 
 #ifndef ROMAPI_H
@@ -103,6 +148,7 @@
 #define ROMAPI_MFS_WRITE        0xBF3F    /* [ZP] usa $F4-$F7 */
 #define ROMAPI_MFS_DELETE       0xBF42
 #define ROMAPI_MFS_FORMAT       0xBF45
+#define ROMAPI_MFS_SEEK         0xBF84
 
 /* --- UART --- */
 #define ROMAPI_UART_INIT        0xBF15
@@ -121,15 +167,6 @@
 #define ROMAPI_GET_MICROS       0xBF2D
 #define ROMAPI_DELAY_US         0xBF30
 #define ROMAPI_DELAY_MS         0xBF33
-
-/* --- Registro de flags del sistema (hardware) --- */
-/* $C004 bit 0: flag persistente al reset de CPU (S1 y reset por software).
- *   bit 0 = 1 -> el monitor NO ejecuta BOOT.INI
- *   bit 0 = 0 -> el monitor SI ejecuta BOOT.INI
- * Solo se pierde al recargar el bitstream. Ver fpga-6502-16k:
- * docs/03-FORMATOS-Y-MEMORIA.md, seccion 5.5. */
-#define SYSFLAGS                (*(volatile unsigned char *)0xC004)
-#define SYSFLAG_NOBOOT          0x01
 
 /* --- SPI --- */
 #define ROMAPI_SPI_INIT         0xBF48
@@ -150,12 +187,36 @@
 #define ROMAPI_I2C_READ         0xBF6F    /* usa stack - no wrapper */
 
 /* --- Identificador ROM API --- */
-#define ROMAPI_MAGIC_ADDR       0xBF84
+#define ROMAPI_MAGIC_ADDR       0xBF87
 #define ROMAPI_MAGIC            "ROMAPI"
 
 /* --- Carga y ejecución desde SD --- */
 #define ROMAPI_MFS_LOAD_FILE    0xBF7E
 #define ROMAPI_MFS_LOAD_RUN     0xBF81
+
+
+/* ===========================================================================
+ * 1b. REGISTROS DE HARDWARE (no forman parte de la ROM API)
+ * ===========================================================================
+ * Son flip-flops del FPGA, no código del monitor. Se declaran aquí porque
+ * un programa que use la ROM API los necesita igualmente.
+ * Documentación completa: fpga-6502-16k, docs/03-FORMATOS-Y-MEMORIA.md.
+ */
+
+/* $C004, bit 0: flag de usuario persistente.
+ *
+ *   bit 0 = 1 -> al reiniciar, el monitor NO ejecuta BOOT.INI (va al prompt)
+ *   bit 0 = 0 -> al reiniciar, el monitor SI ejecuta BOOT.INI
+ *
+ * Sobrevive al reset de CPU (botón S1 y reset por software); solo se pierde
+ * al recargar el bitstream. Los bits 7-1 siempre leen 0.
+ *
+ * Uso típico al terminar un programa:
+ *     SYSFLAGS = SYSFLAG_NOBOOT;   // volver al prompt
+ *     __asm__("jmp ($FFFC)");
+ */
+#define SYSFLAGS                (*(volatile unsigned char *)0xC004)
+#define SYSFLAG_NOBOOT          0x01
 
 
 /* ===========================================================================
@@ -172,6 +233,7 @@
 
 /* --- MicroFS (fastcall) --- */
 #define rom_mfs_mount()         (((uint8_t (*)(void))ROMAPI_MFS_MOUNT)())
+#define rom_mfs_seek(offset)    (((uint8_t (*)(uint16_t))ROMAPI_MFS_SEEK)(offset))
 #define rom_mfs_open(name)      \
     (*(volatile uint16_t*)0xF4 = (uint16_t)(name), \
      ((uint8_t (*)(void))ROMAPI_MFS_OPEN)())
@@ -398,5 +460,246 @@ typedef struct {
  *       // ROM API presente
  *   }
  */
+
+/* VIDEO-INICIO: generado por scripts/gen_romvideo.py, no editar a mano */
+/* ===========================================================================
+ * 4. VIDEO EN ROM (monitor v2.8.0 o posterior)
+ * ===========================================================================
+ * Las funciones de videocore-6502-cc65, con una tabla propia en $BE40.
+ * Comprobar rom_vc_present() antes de usarlas: en un monitor anterior las
+ * llamadas fallan.
+ *
+ * El ultimo parametro va en A (o A/X) y los demas en $F0.., empezando por el
+ * mas cercano al ultimo. Destruyen A, X, Y y los temporales del monitor
+ * ($16-$1F). No llamar a la ROM API dentro de los argumentos, ni a la vez
+ * desde el programa y una IRQ: comparten $F0-$F7.
+ *
+ * Alternativa: enlazar romvideo/output/vcrom.lib y usar video.h (vc_*).
+ * =========================================================================== */
+
+#define ROMAPI_VC_BASE          0xBE40    /* firma "VC" + version */
+
+/* 1 = la ROM incluye el video */
+#define rom_vc_present() \
+    (*(const uint8_t*)0xBE40 == 0x56 && *(const uint8_t*)0xBE41 == 0x43 && \
+     *(const uint8_t*)0xBE42 != 0)
+
+/* Para rom_vc_sprite_set */
+typedef struct {
+    uint8_t  x_lo, y, tile, flags, coll;
+} rom_vc_sprite_t;
+
+/* Para rom_vc_box_* */
+typedef struct {
+    uint16_t x, y, w, h;
+} rom_vc_box_t;
+
+/* --- Direcciones --- */
+#define ROMAPI_VC_WAIT_READY           0xBE43
+#define ROMAPI_VC_WAIT_VBLANK          0xBE46
+#define ROMAPI_VC_WAIT_VBLANK_END      0xBE49
+#define ROMAPI_VC_STATUS               0xBE4C
+#define ROMAPI_VC_WAIT_SETUP           0xBE4F
+#define ROMAPI_VC_CLEAR_VRAM           0xBE52
+#define ROMAPI_VC_TEXT_INIT            0xBE55
+#define ROMAPI_VC_CLEAR_ATTR           0xBE58
+#define ROMAPI_VC_CLEAR_BG_PATTERNS    0xBE5B
+#define ROMAPI_VC_CLEAR_SPR_PATTERNS   0xBE5E
+#define ROMAPI_VC_CLEAR_OAM            0xBE61
+#define ROMAPI_VC_SOLID_HIT            0xBE64
+#define ROMAPI_VC_SET_FONT_COLOR       0xBE67
+#define ROMAPI_VC_FILL_TILEMAP         0xBE6A
+#define ROMAPI_VC_COPY_TILEMAP         0xBE6D
+#define ROMAPI_VC_COPY_ATTR            0xBE70
+#define ROMAPI_VC_BLIT_SCREEN          0xBE73
+#define ROMAPI_VC_SET_SCROLL_X         0xBE76
+#define ROMAPI_VC_SET_SCROLL_Y         0xBE79
+#define ROMAPI_VC_PAL_PTR              0xBE7C
+#define ROMAPI_VC_SET_BGCOLOR          0xBE7F
+#define ROMAPI_VC_SPRITE_DISABLE       0xBE82
+#define ROMAPI_VC_CELL                 0xBE85
+#define ROMAPI_VC_SET_RASTER           0xBE88
+#define ROMAPI_VC_PAL_SET              0xBE8B
+#define ROMAPI_VC_PAL_LOAD_BG          0xBE8E
+#define ROMAPI_VC_PAL_LOAD_SPR         0xBE91
+#define ROMAPI_VC_FREE_CELL            0xBE94
+#define ROMAPI_VC_SPRITE_SET           0xBE97
+#define ROMAPI_VC_SET_BAND2_SCROLL     0xBE9A
+#define ROMAPI_VC_SET_BAND3_SCROLL     0xBE9D
+#define ROMAPI_VC_PAL_SET_BG           0xBEA0
+#define ROMAPI_VC_PAL_SET_SPR          0xBEA3
+#define ROMAPI_VC_PUT_CELL             0xBEA6
+#define ROMAPI_VC_PUT_CHAR             0xBEA9
+#define ROMAPI_VC_PUT_ATTR             0xBEAC
+#define ROMAPI_VC_PUT_STR              0xBEAF
+#define ROMAPI_VC_OAM_PUT              0xBEB2
+#define ROMAPI_VC_BOX_OVERLAP          0xBEB5
+#define ROMAPI_VC_WRITE                0xBEB8
+#define ROMAPI_VC_LOAD_BG_PATTERN      0xBEBB
+#define ROMAPI_VC_LOAD_SPR_PATTERN     0xBEBE
+#define ROMAPI_VC_PAL_LOAD             0xBEC1
+#define ROMAPI_VC_SET_CELL_ATTR        0xBEC4
+#define ROMAPI_VC_PUT_STR_PAL          0xBEC7
+#define ROMAPI_VC_LOAD_TILES           0xBECA
+#define ROMAPI_VC_SPRITE_MOVE          0xBECD
+#define ROMAPI_VC_BOX_CONTAINS         0xBED0
+#define ROMAPI_VC_SPRITE16_SET         0xBED3
+#define ROMAPI_VC_BOX_FROM_SPRITE      0xBED6
+
+/* --- Llamadas --- */
+#define rom_vc_wait_ready() \
+    (((void (*)(void))ROMAPI_VC_WAIT_READY)())
+#define rom_vc_wait_vblank() \
+    (((void (*)(void))ROMAPI_VC_WAIT_VBLANK)())
+#define rom_vc_wait_vblank_end() \
+    (((void (*)(void))ROMAPI_VC_WAIT_VBLANK_END)())
+#define rom_vc_status() \
+    (((uint8_t (*)(void))ROMAPI_VC_STATUS)())
+#define rom_vc_wait_setup() \
+    (((void (*)(void))ROMAPI_VC_WAIT_SETUP)())
+#define rom_vc_clear_vram() \
+    (((void (*)(void))ROMAPI_VC_CLEAR_VRAM)())
+#define rom_vc_text_init() \
+    (((void (*)(void))ROMAPI_VC_TEXT_INIT)())
+#define rom_vc_clear_attr() \
+    (((void (*)(void))ROMAPI_VC_CLEAR_ATTR)())
+#define rom_vc_clear_bg_patterns() \
+    (((void (*)(void))ROMAPI_VC_CLEAR_BG_PATTERNS)())
+#define rom_vc_clear_spr_patterns() \
+    (((void (*)(void))ROMAPI_VC_CLEAR_SPR_PATTERNS)())
+#define rom_vc_clear_oam() \
+    (((void (*)(void))ROMAPI_VC_CLEAR_OAM)())
+#define rom_vc_solid_hit() \
+    (((uint8_t (*)(void))ROMAPI_VC_SOLID_HIT)())
+#define rom_vc_set_font_color(color) \
+    (((void (*)(uint8_t))ROMAPI_VC_SET_FONT_COLOR)((uint8_t)(color)))
+#define rom_vc_fill_tilemap(tile) \
+    (((void (*)(uint8_t))ROMAPI_VC_FILL_TILEMAP)((uint8_t)(tile)))
+#define rom_vc_copy_tilemap(src) \
+    (((void (*)(uint16_t))ROMAPI_VC_COPY_TILEMAP)((uint16_t)(src)))
+#define rom_vc_copy_attr(src) \
+    (((void (*)(uint16_t))ROMAPI_VC_COPY_ATTR)((uint16_t)(src)))
+#define rom_vc_blit_screen(src) \
+    (((void (*)(uint16_t))ROMAPI_VC_BLIT_SCREEN)((uint16_t)(src)))
+#define rom_vc_set_scroll_x(x) \
+    (((void (*)(uint16_t))ROMAPI_VC_SET_SCROLL_X)((uint16_t)(x)))
+#define rom_vc_set_scroll_y(y) \
+    (((void (*)(uint16_t))ROMAPI_VC_SET_SCROLL_Y)((uint16_t)(y)))
+#define rom_vc_pal_ptr(entrada) \
+    (((void (*)(uint8_t))ROMAPI_VC_PAL_PTR)((uint8_t)(entrada)))
+#define rom_vc_set_bgcolor(rgb444) \
+    (((void (*)(uint16_t))ROMAPI_VC_SET_BGCOLOR)((uint16_t)(rgb444)))
+#define rom_vc_sprite_disable(spr) \
+    (((void (*)(uint8_t))ROMAPI_VC_SPRITE_DISABLE)((uint8_t)(spr)))
+#define rom_vc_cell(col, row) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(col), \
+     ((uint16_t (*)(uint8_t))ROMAPI_VC_CELL)((uint8_t)(row)))
+#define rom_vc_set_raster(line0, line1) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(line0), \
+     ((void (*)(uint8_t))ROMAPI_VC_SET_RASTER)((uint8_t)(line1)))
+#define rom_vc_pal_set(entrada, rgb444) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(entrada), \
+     ((void (*)(uint16_t))ROMAPI_VC_PAL_SET)((uint16_t)(rgb444)))
+#define rom_vc_pal_load_bg(pal, colores4) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(pal), \
+     ((void (*)(uint16_t))ROMAPI_VC_PAL_LOAD_BG)((uint16_t)(colores4)))
+#define rom_vc_pal_load_spr(pal, colores4) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(pal), \
+     ((void (*)(uint16_t))ROMAPI_VC_PAL_LOAD_SPR)((uint16_t)(colores4)))
+#define rom_vc_free_cell(col, row) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(col), \
+     ((void (*)(uint8_t))ROMAPI_VC_FREE_CELL)((uint8_t)(row)))
+#define rom_vc_sprite_set(spr, s) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(spr), \
+     ((void (*)(uint16_t))ROMAPI_VC_SPRITE_SET)((uint16_t)(s)))
+#define rom_vc_set_band2_scroll(x, y) \
+    (*(volatile uint16_t*)0xF0 = (uint16_t)(x), \
+     ((void (*)(uint16_t))ROMAPI_VC_SET_BAND2_SCROLL)((uint16_t)(y)))
+#define rom_vc_set_band3_scroll(x, y) \
+    (*(volatile uint16_t*)0xF0 = (uint16_t)(x), \
+     ((void (*)(uint16_t))ROMAPI_VC_SET_BAND3_SCROLL)((uint16_t)(y)))
+#define rom_vc_pal_set_bg(pal, color, rgb444) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(color), \
+     *(volatile uint8_t*)0xF1 = (uint8_t)(pal), \
+     ((void (*)(uint16_t))ROMAPI_VC_PAL_SET_BG)((uint16_t)(rgb444)))
+#define rom_vc_pal_set_spr(pal, color, rgb444) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(color), \
+     *(volatile uint8_t*)0xF1 = (uint8_t)(pal), \
+     ((void (*)(uint16_t))ROMAPI_VC_PAL_SET_SPR)((uint16_t)(rgb444)))
+#define rom_vc_put_cell(col, row, tile) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(row), \
+     *(volatile uint8_t*)0xF1 = (uint8_t)(col), \
+     ((void (*)(uint8_t))ROMAPI_VC_PUT_CELL)((uint8_t)(tile)))
+#define rom_vc_put_char(col, row, c) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(row), \
+     *(volatile uint8_t*)0xF1 = (uint8_t)(col), \
+     ((void (*)(uint8_t))ROMAPI_VC_PUT_CHAR)((uint8_t)(c)))
+#define rom_vc_put_attr(col, row, attr) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(row), \
+     *(volatile uint8_t*)0xF1 = (uint8_t)(col), \
+     ((void (*)(uint8_t))ROMAPI_VC_PUT_ATTR)((uint8_t)(attr)))
+#define rom_vc_put_str(col, row, str) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(row), \
+     *(volatile uint8_t*)0xF1 = (uint8_t)(col), \
+     ((void (*)(uint16_t))ROMAPI_VC_PUT_STR)((uint16_t)(str)))
+#define rom_vc_oam_put(spr, field, data) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(field), \
+     *(volatile uint8_t*)0xF1 = (uint8_t)(spr), \
+     ((void (*)(uint8_t))ROMAPI_VC_OAM_PUT)((uint8_t)(data)))
+#define rom_vc_box_overlap(a, b) \
+    (*(volatile uint16_t*)0xF0 = (uint16_t)(a), \
+     ((uint8_t (*)(uint16_t))ROMAPI_VC_BOX_OVERLAP)((uint16_t)(b)))
+#define rom_vc_write(area, addr, data) \
+    (*(volatile uint16_t*)0xF0 = (uint16_t)(addr), \
+     *(volatile uint8_t*)0xF2 = (uint8_t)(area), \
+     ((void (*)(uint8_t))ROMAPI_VC_WRITE)((uint8_t)(data)))
+#define rom_vc_load_bg_pattern(tile, plan0, plan1) \
+    (*(volatile uint16_t*)0xF0 = (uint16_t)(plan0), \
+     *(volatile uint8_t*)0xF2 = (uint8_t)(tile), \
+     ((void (*)(uint16_t))ROMAPI_VC_LOAD_BG_PATTERN)((uint16_t)(plan1)))
+#define rom_vc_load_spr_pattern(spr, plan0, plan1) \
+    (*(volatile uint16_t*)0xF0 = (uint16_t)(plan0), \
+     *(volatile uint8_t*)0xF2 = (uint8_t)(spr), \
+     ((void (*)(uint16_t))ROMAPI_VC_LOAD_SPR_PATTERN)((uint16_t)(plan1)))
+#define rom_vc_pal_load(entrada, colores, count) \
+    (*(volatile uint16_t*)0xF0 = (uint16_t)(colores), \
+     *(volatile uint8_t*)0xF2 = (uint8_t)(entrada), \
+     ((void (*)(uint8_t))ROMAPI_VC_PAL_LOAD)((uint8_t)(count)))
+#define rom_vc_set_cell_attr(col, row, pal, flags) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(pal), \
+     *(volatile uint8_t*)0xF1 = (uint8_t)(row), \
+     *(volatile uint8_t*)0xF2 = (uint8_t)(col), \
+     ((void (*)(uint8_t))ROMAPI_VC_SET_CELL_ATTR)((uint8_t)(flags)))
+#define rom_vc_put_str_pal(col, row, str, pal) \
+    (*(volatile uint16_t*)0xF0 = (uint16_t)(str), \
+     *(volatile uint8_t*)0xF2 = (uint8_t)(row), \
+     *(volatile uint8_t*)0xF3 = (uint8_t)(col), \
+     ((void (*)(uint8_t))ROMAPI_VC_PUT_STR_PAL)((uint8_t)(pal)))
+#define rom_vc_load_tiles(base, count, pat0, pat1) \
+    (*(volatile uint16_t*)0xF0 = (uint16_t)(pat0), \
+     *(volatile uint8_t*)0xF2 = (uint8_t)(count), \
+     *(volatile uint8_t*)0xF3 = (uint8_t)(base), \
+     ((void (*)(uint16_t))ROMAPI_VC_LOAD_TILES)((uint16_t)(pat1)))
+#define rom_vc_sprite_move(spr, x, y, flags) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(y), \
+     *(volatile uint16_t*)0xF1 = (uint16_t)(x), \
+     *(volatile uint8_t*)0xF3 = (uint8_t)(spr), \
+     ((void (*)(uint8_t))ROMAPI_VC_SPRITE_MOVE)((uint8_t)(flags)))
+#define rom_vc_box_contains(box, px, py) \
+    (*(volatile uint16_t*)0xF0 = (uint16_t)(px), \
+     *(volatile uint16_t*)0xF2 = (uint16_t)(box), \
+     ((uint8_t (*)(uint16_t))ROMAPI_VC_BOX_CONTAINS)((uint16_t)(py)))
+#define rom_vc_sprite16_set(first, x, y, tile0, flags) \
+    (*(volatile uint8_t*)0xF0 = (uint8_t)(tile0), \
+     *(volatile uint8_t*)0xF1 = (uint8_t)(y), \
+     *(volatile uint16_t*)0xF2 = (uint16_t)(x), \
+     *(volatile uint8_t*)0xF4 = (uint8_t)(first), \
+     ((void (*)(uint8_t))ROMAPI_VC_SPRITE16_SET)((uint8_t)(flags)))
+#define rom_vc_box_from_sprite(box, x, y, size) \
+    (*(volatile uint16_t*)0xF0 = (uint16_t)(y), \
+     *(volatile uint16_t*)0xF2 = (uint16_t)(x), \
+     *(volatile uint16_t*)0xF4 = (uint16_t)(box), \
+     ((void (*)(uint8_t))ROMAPI_VC_BOX_FROM_SPRITE)((uint8_t)(size)))
+/* VIDEO-FIN */
 
 #endif /* ROMAPI_H */

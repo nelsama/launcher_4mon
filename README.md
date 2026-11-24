@@ -40,25 +40,26 @@ El display TM1638 muestra el **nombre del archivo** seleccionado (8 caracteres).
 - ✅ Lista hasta **16 aplicaciones** (límite del caché de directorio del MFS)
 - ✅ Navegación por **UART**, **joystick** y **TM1638** simultánea
 - ✅ Los binarios se cargan en `$0800` y se ejecutan automáticamente
-- ✅ **Sin límite de tamaño** para las apps (usa `rom_mfs_load_run()`)
-- ✅ Post-ejecución: reescanea la SD automáticamente
+- ✅ Apps de hasta **29.952 bytes** (`$0800-$7CFF`) con barra de carga
+- ✅ Vídeo con las rutinas de la ROM (`rom_vc_*`), sin enlazar librerías
+- ✅ Si la app retorna, vuelve al monitor
 - ✅ Display TM1638 se apaga al salir al monitor
-- ✅ HDMI con menú diseñado: marcos, recuadro y barra de posición
+- ✅ HDMI: lista completa, panel de detalle, logo y fondo de estrellas animado
 - ✅ Display TM1638 apagable con el joystick (elimina ruido en el audio)
 - ✅ `romapi.h` sin modificar
 
 ## 📋 Flujo de Operación
 
 ```
-Inicio → SD init → MFS mount → Leer FAT cache ($0264) → Menú interactivo
-                                                              ↓
-                                                      Navegar W/S o K1/K2
-                                                              ↓
-                                                      Enter o K8 → rom_mfs_load_run()
-                                                              ↓
-                                                      Ejecuta app en $0800
-                                                              ↓
-                                                      Si retorna → reescanea SD
+Inicio → SD init → MFS mount → mfs_list → Menú interactivo
+                                              ↓
+                            Navegar (W/S, joystick, K1/K2)
+                                              ↓
+                      ENTER / FIRE / K8 → cargador en $7F00
+                                              ↓
+                      Repone el vídeo y ejecuta la app en $0800
+                                              ↓
+                             Si retorna → monitor ($8000)
 ```
 
 ## 📁 Estructura del Proyecto
@@ -67,6 +68,8 @@ Inicio → SD init → MFS mount → Leer FAT cache ($0264) → Menú interactiv
 LAUNCHER/
 ├── src/
 │   ├── main.c          # ✅ Lanzador completo
+│   ├── loader.s        # Cargador de apps, se ejecuta en $7F00
+│   ├── gfx.c / gfx.h   # Gráficos del menú (gfx.c es generado)
 │   ├── joy.c / joy.h   # Driver del joystick Atari (Puerto 1, bits 3-7)
 │   └── startup.s       # Inicialización runtime C (CC65)
 ├── config/
@@ -74,6 +77,8 @@ LAUNCHER/
 ├── include/
 │   ├── romapi.h        # ROM API del Monitor 6502 (sin modificar)
 │   └── tm1638.h        # Compatibilidad: redirige a la librería externa
+├── tools/
+│   └── gen_gfx.mjs     # Genera src/gfx.c (node tools/gen_gfx.mjs)
 ├── build/              # Objetos (generados)
 ├── output/
 │   └── LAUNCHER.bin    # ✅ Binario final
@@ -81,29 +86,24 @@ LAUNCHER/
 └── README.md           # Este documento
 ```
 
-No hay carpeta `lib/`: las dos librerías (TM1638 y core de vídeo) se
-**referencian** desde sus repositorios, no se copian. Ver más abajo.
+No hay carpeta `lib/`: la librería TM1638 se
+**referencia** desde su repositorio, no se copia. Ver más abajo.
 
 ## 📦 Librerías (referenciadas, no copiadas)
 
-Este proyecto **no copia código de librerías**. Ambas se referencian desde su
-propio repositorio, que se actualiza con `git pull`:
+El driver del TM1638 se referencia desde su propio repositorio, que se
+actualiza con `git pull`. El vídeo no necesita librería: viene en la ROM del
+monitor v2.8.0 y se usa con las macros `rom_vc_*` de `include/romapi.h`.
 
 ```
-D:\Proyectos\tm1638-6502-cc65            # driver del display y teclado
+D:\Proyectos\libs\tm1638-6502-cc65            # driver del display y teclado
 ├── src/tm1638.c
 ├── include/tm1638.h
 └── docs/, tests/, examples/
-
-D:\Proyectos\juegos_6502\videocore-6502-cc65   # core de vídeo (modo texto)
-├── src/video.h
-├── output/vc.lib
-└── docs/, examples/
 ```
 
-El `makefile` apunta a ellas con `TM1638_DIR` y `VC_DIR`, y el orden de los
-`-I` importa (ver comentario en el makefile). Cambiar esas variables si las
-librerías se mueven.
+El `makefile` apunta a ella con `TM1638_DIR`, y el orden de los `-I` importa
+(ver comentario en el makefile).
 
 ## 📚 Documentación
 
@@ -174,104 +174,68 @@ Requiere **CC65** instalado en `D:\cc65` (ajustar en `makefile` si es necesario)
 
 ## 🧠 Detalles Técnicos
 
-### Lectura del Directorio MFS
+### Directorio
 
-La función `$BF12` (`mfs_list`) de la ROM **está rota** en esta versión del Monitor 6502. En lugar de usarla, el launcher:
+Se lee con `rom_mfs_list_via_zp()`, corregida en el monitor v2.8.0. La ROM
+devuelve los nombres truncados a 11 caracteres.
 
-1. Llama a `rom_mfs_mount()` que cachea el directorio en RAM en `$0264`
-2. Lee las entradas directamente desde `$0264+`
-3. Cada entrada ocupa **32 bytes** con el formato:
+### Carga y ejecución
 
-```
-[0-11]   Nombre del archivo (12 bytes, null-terminated)
-[12-13]  Cluster de inicio / reservado
-[14-15]  Tamaño del archivo en bytes (little-endian)
-[16-31]  Padding / reservado
-```
+El cargador ([`src/loader.s`](src/loader.s)) se copia a `$7F00`, porque la app
+sobrescribe al launcher en `$0800`. Lee el archivo en bloques de 256 bytes y
+avanza la barra de la fila 26.
 
-### Carga y Ejecución
+La ROM usa `$3E00-$3FFF` como stack mientras lee la SD. Esas dos páginas de la
+app se leen en `$7D00-$7EFF` y se copian al final, así que un binario plano
+puede abarcar `$0800-$7CFF` sin corromperse al cargar.
 
-Usa `rom_mfs_load_run(name, 0x0800)` que carga el binario directamente en `$0800` y salta a él, **sin buffer intermedio**, sin límite de tamaño.
+> ⚠️ Una app que llame a la ROM API no debe tener código ni datos en
+> `$3E00-$3FFF`: la ROM sigue usando esa zona como stack. El binario puede
+> llevar relleno ahí.
 
-### Mapa de Memoria
+Antes de saltar a la app se deja el vídeo como al encender (tilemap, fuente,
+sprites y paletas), para que no herede nada del menú.
+
+### Mapa de memoria
 
 | Rango | Uso |
 |-------|-----|
-| `$0800-$3B01` | Código, datos y BSS del launcher |
-| `$3D00-$3DFF` | Stack CC65 (256 bytes) |
-| `$BF00-$BF84` | ROM API (Jump Table) |
-| `$C000-$C0FF` | Puertos de I/O |
+| `$0028-$007F` | Página cero del launcher (el monitor usa `$02-$27`) |
+| `$0800-$3DFF` | Código y datos (máximo 13.824 bytes; hoy 13.431) |
+| `$3E00-$3FFF` | Stack del monitor (**no usar**) |
+| `$4000-...` | BSS del launcher |
+| `$7C00-$7CFF` | Stack CC65 del launcher |
+| `$7D00-$7EFF` | Buffer del cargador |
+| `$7F00-$7FFF` | Cargador |
+| `$BE40` / `$BF00` | Vídeo en ROM / ROM API |
 
-> ⚠️ **Límite del monitor: hasta `$312E`.** El monitor reserva RAM por encima de
-> esa dirección, así que un programa que crezca más allá la pisa. Este launcher
-> **ya está por encima** pero funciona porque el monitor solo recarga el launcher
-> desde la SD, que es como se usa normalmente. Si se carga por XMODEM a `$0800`
-> puede reiniciarse. El README antiguo citaba `$312E` como fin del launcher
-> (12 KB); con el joystick y el HDMI creció a ~12.8 KB.
->
-> El `apps[16]` (240 bytes) vive en BSS y **no debe acercarse al stack**: si el
-> código crece, el stack lo pisa y los nombres del listado se corrompen (se ve
-> solo la primera letra del último archivo). Dejar al menos ~200 bytes de
-> separación; hoy hay ~262.
+Con hardware de 16 KB, `startup.s` avisa por UART y vuelve al monitor.
 
-### Colores del menú HDMI
+### Menú HDMI
 
-El menú usa el tema **"azul noche"**: fondo casi negro, marcos y texto en gris
-claro, y el nombre seleccionado en verde.
+Pantalla de 40×30 celdas; se usan las filas 1-28 por el overscan. Con 8 apps o
+menos se deja una fila libre entre ellas.
 
-```c
-#define THEME_BG     VC_RGB444(0, 0, 2)     /* #000020, fondo */
-#define THEME_TEXT   VC_RGB444(12, 12, 12)  /* #C0C0C0, marcos y texto */
-#define THEME_SEL_FG VC_RGB444(4, 15, 4)    /* #40FF40, seleccionado */
-```
+| Tiles | Contenido |
+|-------|-----------|
+| `$00-$07`, `$C0-$FF` | Logo (24×3) |
+| `$08-$14` | Marcos y barra |
+| `$20-$7F` | Fuente del core (fondo transparente) |
+| `$80-$BF` | Fuente opaca con sombra, para los paneles |
 
-`VC_RGB444(r, g, b)` usa **un nibble por canal (0-15)**, no 0-255.
+| Paleta | Color 1 | Color 2 | Color 3 | Uso |
+|--------|---------|---------|---------|-----|
+| 0 | panel | sombra | azul grisáceo | texto secundario |
+| 1 | panel | azul | hielo | logo, marcos y barras |
+| 2 | panel | sombra | blanco | texto |
+| 3 | ámbar | ámbar | `BG_COLOR` | fila seleccionada |
 
-Tres reglas del core que hay que respetar:
+La entrada 15 (paleta 3, color 3) es también `BG_COLOR`; por eso la selección
+usa tinta del color del fondo sobre relleno claro. Las paletas sobreviven al
+reset: `video_init()` carga las 32 entradas.
 
-**1. La fuente siempre pinta el color 3 de la paleta** (la "tinta"). No se puede
-elegir el color de la letra directamente: lo decide la paleta de la celda. Cada
-celda da **2 colores útiles**: fondo (color 1) y tinta (color 3); el 0 es
-transparente y el 2 no lo usa la fuente.
-
-**2. `BG_COLOR` comparte entrada con la paleta 3.** Es `pal_bg(15)`. Si se usa
-`VC_BGPAL_3` para texto visible, `vc_set_bgcolor()` le pisa el color y ese texto
-queda **invisible** (mismo color que el fondo). Por eso el menú usa **solo las
-paletas 0 y 1**.
-
-**3. La paleta sobrevive al reset del CPU.** Si el programa anterior la
-definió, el siguiente hereda sus colores. Por eso `setup_menu_palettes()` fija
-explícitamente las entradas que usa, sin confiar en los presets del core.
-
-> ⚠️ **No usar `VC_BGPAL_2` para texto.** Su color 3 es verde, igual que su
-> fondo: el texto sale verde sobre verde y se ve borroso. Se probó y se
-> descartó; los presets no garantizan contraste entre tinta y fondo.
-
-### Diseño del menú
-
-La fuente del core **solo dibuja `$20-$7F`**: no hay caracteres de bloque
-(`╔═║▓`). Los marcos se hacen con `+ - | =` y la barra de posición con
-`[ # . ]`.
-
-```
-========================================
-      APP LAUNCHER - MONITOR 6502
-========================================
-           SELECCIONADA
-      +--------------------------+
-      |        TETRIS.BIN        |
-      +--------------------------+
-----------------------------------------
-         [##########..........] 9/15
-----------------------------------------
-         K1/K2 o W/S    navegar
-         FIRE o ENTER   cargar
-========================================
-```
-
-Las líneas se centran con la **columna** de `put_padded()`, no con espacios
-dentro de la cadena: los espacios literales se guardaban en RODATA y costaban
-96 bytes.
+Para cambiar los gráficos, editar `tools/gen_gfx.mjs` y ejecutar
+`node tools/gen_gfx.mjs`. Compilar no requiere Node.
 
 ### Ruido en el audio
 
@@ -311,13 +275,12 @@ Activo por nivel bajo (0 = pulsado), requiere pull-ups en el FPGA.
 > pisa la configuración del joystick y deja de responder a los pocos segundos.
 > Llamar `joy_init()` antes de cada `joy_read()` resuelve esto.
 
-FIRE se lee **por nivel, sin detección de flanco**: `launch_app()` bloquea el
-bucle durante la carga de SD, así que el estado previo queda desincronizado y
-el flanco se pierde. Arriba/abajo sí usan flanco, para moverse de a un paso.
+Las direcciones y FIRE usan **flanco**: un FIRE mantenido al arrancar no lanza
+nada.
 
 ## 🛠️ Hardware Requerido
 
-- **Tang Nano 9K** con Monitor 6502 v2.2.0+ y ROM API
+- **Tang Nano 9K** con Monitor 6502 **v2.8.0 o posterior** y bitstream de **32 KB de RAM**
 - **SD Card** para almacenar las aplicaciones
 - **Display TM1638** (8 dígitos + 16 teclas) conectado al puerto `0xC000`
 - **Joystick Atari (DB9)** en el Puerto 1, bits 3-7
@@ -328,7 +291,7 @@ el flanco se pierde. Arriba/abajo sí usan flanco, para moverse de a un paso.
 
 - La SD debe estar formateada con **MFS** (MicroFS), el sistema de archivos del Monitor 6502
 - Los binarios deben ser ejecutables desde `$0800` (formato estándar del monitor)
-- `romapi.h` **no ha sido modificado** — se usa tal cual
+- `romapi.h` es copia exacta del repositorio del monitor
 - Máximo **16 aplicaciones**: es el límite del caché de directorio del MFS
 - Para agregar más librerías, ver `include/romapi.h` para la ROM API
 - El driver TM1638 **no se copia** en este proyecto: se referencia desde

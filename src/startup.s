@@ -10,7 +10,7 @@
 
 .import _main
 .import __BSS_RUN__, __BSS_SIZE__
-.importzp sp
+.importzp c_sp
 
 ; Variables temporales en zero page
 .segment "ZEROPAGE"
@@ -29,12 +29,29 @@ _init:
     ldx #$FF
     txs
     
-    ; Inicializar stack pointer de CC65 (software stack)
-    ; Usar $3DFF como tope del stack
-    lda #<$3DFF
-    sta sp
-    lda #>$3DFF
-    sta sp+1
+    ; El launcher necesita RAM en $4000-$7FFF (BSS y stack). Comprobar que
+    ; existe y que no es un reflejo de $3D00 (hardware de 16 KB).
+    lda $3D00
+    eor #$FF
+    sta $7D00
+    cmp $7D00
+    bne @noram
+    lda $7D00
+    cmp $3D00
+    bne @ram
+@noram:
+    lda #<noram_msg
+    ldx #>noram_msg
+    jsr $BF1E               ; rom_uart_puts
+    lda #1
+    sta $C004               ; no relanzar BOOT.INI
+    jmp $8000
+@ram:
+    ; Stack de CC65: crece hacia abajo desde $7CFF
+    lda #<$7CFF
+    sta c_sp
+    lda #>$7CFF
+    sta c_sp+1
     
     ; Inicializar BSS a ceros
     jsr zerobss
@@ -44,6 +61,9 @@ _init:
     
     ; Si main retorna, saltar al monitor en ROM
     jmp $8000
+
+noram_msg:
+    .byte 13, 10, "El launcher necesita 32 KB de RAM", 13, 10, 0
 
 ; ============================================
 ; zerobss - Inicializa BSS a ceros
@@ -68,8 +88,8 @@ zerobss:
     
     ; Llenar con ceros
     ldy #0
-    lda #0
 @loop:
+    lda #0              ; A se usa abajo para el contador
     sta (ptr1),y
     
     ; Incrementar puntero

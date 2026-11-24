@@ -32,10 +32,8 @@ OUTPUT_DIR = output
 # Ajustar aqui si la libreria cambia de ubicacion.
 TM1638_DIR = D:\Proyectos\libs\tm1638-6502-cc65
 
-# Libreria del Core de Video (modo texto en HDMI). Tambien referenciada.
-# Solo se enlazan los objetos que el launcher usa: no hay que sumar vc.lib
-# completa (la demo que ejercita todo pesa ~5KB, esto pesa menos).
-VC_DIR = D:\Proyectos\juegos_6502\videocore-6502-cc65
+# Video: rutinas de la ROM del monitor (v2.8.0+), macros rom_vc_* de romapi.h.
+# No se enlaza ninguna libreria.
 
 # Configuración del linker
 LD_CONFIG = $(CONFIG_DIR)\programa.cfg
@@ -64,12 +62,12 @@ PROGRAM = $(OUTPUT_DIR)\$(PROGRAM_NAME).bin
 MAP_FILE = $(OUTPUT_DIR)\$(PROGRAM_NAME).map
 
 # Archivos fuente
-C_SOURCES = $(SRC_DIR)\main.c $(SRC_DIR)\joy.c $(TM1638_DIR)\src\tm1638.c
-ASM_SOURCES = $(SRC_DIR)\startup.s
+C_SOURCES = $(SRC_DIR)\main.c $(SRC_DIR)\joy.c $(SRC_DIR)\gfx.c $(TM1638_DIR)\src\tm1638.c
+ASM_SOURCES = $(SRC_DIR)\startup.s $(SRC_DIR)\loader.s
 
 # Archivos objeto
-C_OBJECTS = $(BUILD_DIR)\main.o $(BUILD_DIR)\joy.o $(BUILD_DIR)\tm1638.o
-ASM_OBJECTS = $(BUILD_DIR)\startup.o
+C_OBJECTS = $(BUILD_DIR)\main.o $(BUILD_DIR)\joy.o $(BUILD_DIR)\gfx.o $(BUILD_DIR)\tm1638.o
+ASM_OBJECTS = $(BUILD_DIR)\startup.o $(BUILD_DIR)\loader.o
 
 OBJECTS = $(ASM_OBJECTS) $(C_OBJECTS)
 
@@ -81,11 +79,9 @@ OBJECTS = $(ASM_OBJECTS) $(C_OBJECTS)
 # falla: las guardas !="headers de distinto nombre" cortan la busqueda y el
 # header real nunca se incluye.
 #
-# -O  = optimiza por VELOCIDAD (por defecto).
-#       Se probo -Os (por tamano) y no cambio nada: el driver TM1638 genera el
-#       mismo codigo y las librerias externas ya vienen precompiladas con -O.
-#       Ver commit para el detalle si alguna vez hace falta mas espacio.
-CFLAGS = -t none -O --cpu 6502 -I $(SRC_DIR) -I $(TM1638_DIR)\include -I $(VC_DIR)\src -I include -Dtiming_delay=$(TM1638_TIMING_DELAY)
+# -Or = optimiza y usa registros; -Cl = variables locales estaticas (el codigo
+#       no es reentrante ni recursivo): binario mas pequeno y rapido.
+CFLAGS = -t none -Or -Cl --cpu 6502 -I $(SRC_DIR) -I $(TM1638_DIR)\include -I include -Dtiming_delay=$(TM1638_TIMING_DELAY)
 
 # Flags del ensamblador
 ASFLAGS = -t none --cpu 6502
@@ -119,7 +115,7 @@ dirs:
 # (ver orden de -I). Por eso main.o depende tambien de ese header: sin esta
 # dependencia, un 'git pull' en la libreria no recompilaria main.o y quedaria
 # con declaraciones viejas.
-$(BUILD_DIR)\main.o: $(SRC_DIR)\main.c $(TM1638_DIR)\include\tm1638.h $(SRC_DIR)\joy.h $(VC_DIR)\src\video.h
+$(BUILD_DIR)\main.o: $(SRC_DIR)\main.c $(TM1638_DIR)\include\tm1638.h $(SRC_DIR)\joy.h $(SRC_DIR)\gfx.h include\romapi.h
 	$(CC) -c $(CFLAGS) -o $@ $<
 
 $(BUILD_DIR)\joy.o: $(SRC_DIR)\joy.c $(SRC_DIR)\joy.h
@@ -129,12 +125,18 @@ $(BUILD_DIR)\tm1638.o: $(TM1638_DIR)\src\tm1638.c $(TM1638_DIR)\include\tm1638.h
 	$(CC) -c $(CFLAGS) -o $@ $(TM1638_DIR)\src\tm1638.c
 
 # Ensamblar
-$(BUILD_DIR)\startup.o: $(ASM_SOURCES)
+$(BUILD_DIR)\startup.o: $(SRC_DIR)\startup.s
 	$(CA65) $(ASFLAGS) -o $@ $<
 
+$(BUILD_DIR)\loader.o: $(SRC_DIR)\loader.s
+	$(CA65) $(ASFLAGS) -o $@ $<
+
+$(BUILD_DIR)\gfx.o: $(SRC_DIR)\gfx.c $(SRC_DIR)\gfx.h
+	$(CC) -c $(CFLAGS) -o $@ $(SRC_DIR)\gfx.c
+
 # Linkar
-$(PROGRAM): $(OBJECTS) $(VC_DIR)\output\vc.lib
-	$(LD) $(LDFLAGS) -o $@ $(OBJECTS) $(VC_DIR)\output\vc.lib $(CC65_HOME)\lib\none.lib
+$(PROGRAM): $(OBJECTS) $(LD_CONFIG)
+	$(LD) $(LDFLAGS) -o $@ $(OBJECTS) $(CC65_HOME)\lib\none.lib
 
 
 # ============================================================================
