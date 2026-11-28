@@ -29,28 +29,41 @@ _init:
     ldx #$FF
     txs
     
-    ; El launcher necesita RAM en $4000-$7FFF (BSS y stack). Comprobar que
-    ; existe y que no es un reflejo de $3D00 (hardware de 16 KB).
-    lda $3D00
+    ; Hace falta el monitor v2.9.0 o posterior: los anteriores tienen su
+    ; stack de CC65 (puntero en $0E-$0F) en $3E00-$3FFF, en medio de la RAM
+    ; que usan el launcher y las apps. Desde la v2.9.0 esta en $0660-$07FF.
+    lda $0F
+    cmp #$3E
+    bcc @newmon
+    lda #<oldmon_msg
+    ldx #>oldmon_msg
+    jmp @fail
+@newmon:
+    ; El launcher necesita RAM en $4000-$7FFF (stack y cargador). Comprobar
+    ; que existe y que no es un reflejo de $3E00 (hardware de 16 KB). $7E00
+    ; es el stack, todavia sin usar; $3E00 se restaura si era un reflejo.
+    ldx $3E00
+    txa
     eor #$FF
-    sta $7D00
-    cmp $7D00
+    sta $7E00
+    cmp $7E00
     bne @noram
-    lda $7D00
-    cmp $3D00
-    bne @ram
+    cpx $3E00
+    beq @ram
+    stx $3E00
 @noram:
     lda #<noram_msg
     ldx #>noram_msg
+@fail:
     jsr $BF1E               ; rom_uart_puts
     lda #1
     sta $C004               ; no relanzar BOOT.INI
     jmp $8000
 @ram:
-    ; Stack de CC65: crece hacia abajo desde $7CFF
-    lda #<$7CFF
+    ; Stack de CC65 en $7E00-$7EFF: el primer push escribe en $7EFF
+    lda #<$7F00
     sta c_sp
-    lda #>$7CFF
+    lda #>$7F00
     sta c_sp+1
     
     ; Inicializar BSS a ceros
@@ -64,6 +77,9 @@ _init:
 
 noram_msg:
     .byte 13, 10, "El launcher necesita 32 KB de RAM", 13, 10, 0
+
+oldmon_msg:
+    .byte 13, 10, "El launcher necesita el monitor v2.9.0 o posterior", 13, 10, 0
 
 ; ============================================
 ; zerobss - Inicializa BSS a ceros

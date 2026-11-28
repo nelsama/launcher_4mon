@@ -56,7 +56,7 @@
  * $BF57     spi_receive()      fastcall  retorna en A
  * $BF5A     spi_busy()         fastcall  retorna status en A
  * $BF5D     i2c_init()         fastcall
- * $BF60     i2c_start(dev,rw)  fastcall  dev en A, rw en X
+ * $BF60     i2c_start(dev,rw)  stack     rw en A, dev en stack (ver nota abajo)
  * $BF63     i2c_stop()         fastcall
  * $BF66     i2c_write_byte(d)  fastcall  d en A, retorna ACK
  * $BF69     i2c_read_byte(a)   fastcall  ack en A, retorna byte
@@ -71,9 +71,13 @@
  * $BF84     mfs_seek(offset)   fastcall  offset en AX
  * $BF87     Magic "ROMAPI"     -         Identificador + version
  * 
- * NOTA: i2c_write ($BF6C) e i2c_read ($BF6F) usan stack CC65.
- *       No tienen wrapper ZP. Desde programas externos, usar
- *       las funciones byte-level: start/stop/write_byte/read_byte.
+ * NOTA: i2c_start ($BF60), i2c_write ($BF6C) e i2c_read ($BF6F) leen
+ *       parametros del stack CC65 del MONITOR (puntero en $0E) y no tienen
+ *       wrapper ZP: no funcionan desde un programa con su propio stack, ni
+ *       con la macro rom_i2c_start. Usar los registros $C010-$C014 o enlazar
+ *       i2c-6502-cc65. Ademas, i2c_write e i2c_read escriben en $20-$21.
+ * NOTA: mfs_list ($BF12) devuelve 15 bytes $EA en monitores anteriores a
+ *       v2.8.0.
  *
  * ===========================================================================
  * PRESERVACION DE REGISTROS
@@ -441,10 +445,7 @@ typedef struct {
  * 
  *  I2C (fastcall, directo) 
  *   rom_i2c_init();
- *   if (rom_i2c_start(0x50, 0)) {  // WRITE
- *       rom_i2c_write_byte(0x00);  // addr
- *       rom_i2c_stop();
- *   }
+ *   // rom_i2c_start no funciona con un stack propio: ver NOTA de i2c_start
  *   uint8_t d = rom_i2c_read_byte(0);  // NACK = last byte
  * 
  *  Timer (fastcall, directo) 
@@ -455,6 +456,12 @@ typedef struct {
  *   int n = rom_xmodem_receive(0x1000);
  *   if (n > 0) {  // OK, n bytes  }
  * 
+ *  Video (v2.8.0+, ver seccion 4)
+ *   if (rom_vc_present()) {
+ *       rom_vc_wait_ready();
+ *       rom_vc_put_str(5, 3, "HOLA");
+ *   }
+ *
  *  Deteccion de ROM API 
  *   if (*(uint16_t*)ROMAPI_MAGIC_ADDR == *(uint16_t*)"RO") {
  *       // ROM API presente

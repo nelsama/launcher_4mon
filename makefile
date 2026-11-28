@@ -32,7 +32,7 @@ OUTPUT_DIR = output
 # Ajustar aqui si la libreria cambia de ubicacion.
 TM1638_DIR = D:\Proyectos\libs\tm1638-6502-cc65
 
-# Video: rutinas de la ROM del monitor (v2.8.0+), macros rom_vc_* de romapi.h.
+# Video: rutinas de la ROM del monitor (v2.9.0+), macros rom_vc_* de romapi.h.
 # No se enlaza ninguna libreria.
 
 # Configuración del linker

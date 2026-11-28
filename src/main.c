@@ -1,6 +1,6 @@
 /**
  * ============================================================================
- * APP LAUNCHER - Lanzador de aplicaciones para Monitor 6502 (v2.8.0+)
+ * APP LAUNCHER - Lanzador de aplicaciones para Monitor 6502 (v2.9.0+)
  * ============================================================================
  *
  * Lista los binarios de la SD y ejecuta el elegido. Salida simultanea por
@@ -9,11 +9,9 @@
  * Todo el video sale de la ROM del monitor (macros rom_vc_* de romapi.h).
  *
  * Mapa de memoria:
- *   $0800-$3DFF  launcher (codigo y datos)
- *   $3E00-$3FFF  stack del monitor (NO USAR)
- *   $4000-...    BSS del launcher
- *   $7C00-$7CFF  stack CC65 del launcher
- *   $7D00-$7EFF  buffer del cargador
+ *   $0660-$07FF  stack del monitor (NO USAR)
+ *   $0800-$7DFF  launcher (codigo, datos y BSS)
+ *   $7E00-$7EFF  stack CC65 del launcher
  *   $7F00-$7FFF  cargador (loader.s)
  * ============================================================================
  */
@@ -32,8 +30,8 @@
 #define MAX_APPS            16      /* MFS_MAX_FILES del monitor */
 #define LOAD_ADDR           0x0800
 
-/* Tamano maximo de una aplicacion: $0800-$7CFF (ver loader.s) */
-#define MAX_SIZE            0x7500
+/* Tamano maximo de una aplicacion: $0800-$7EFF (ver loader.s) */
+#define MAX_SIZE            0x7700
 
 #define SEP_EQ  "========================================"
 #define SEP_DA  "----------------------------------------"

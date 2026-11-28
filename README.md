@@ -40,7 +40,7 @@ El display TM1638 muestra el **nombre del archivo** seleccionado (8 caracteres).
 - ✅ Lista hasta **16 aplicaciones** (límite del caché de directorio del MFS)
 - ✅ Navegación por **UART**, **joystick** y **TM1638** simultánea
 - ✅ Los binarios se cargan en `$0800` y se ejecutan automáticamente
-- ✅ Apps de hasta **29.952 bytes** (`$0800-$7CFF`) con barra de carga
+- ✅ Apps de hasta **30.464 bytes** (`$0800-$7EFF`) con barra de carga
 - ✅ Vídeo con las rutinas de la ROM (`rom_vc_*`), sin enlazar librerías
 - ✅ Si la app retorna, vuelve al monitor
 - ✅ Display TM1638 se apaga al salir al monitor
@@ -93,7 +93,7 @@ No hay carpeta `lib/`: la librería TM1638 se
 
 El driver del TM1638 se referencia desde su propio repositorio, que se
 actualiza con `git pull`. El vídeo no necesita librería: viene en la ROM del
-monitor v2.8.0 y se usa con las macros `rom_vc_*` de `include/romapi.h`.
+monitor (v2.8.0+) y se usa con las macros `rom_vc_*` de `include/romapi.h`.
 
 ```
 D:\Proyectos\libs\tm1638-6502-cc65            # driver del display y teclado
@@ -185,13 +185,11 @@ El cargador ([`src/loader.s`](src/loader.s)) se copia a `$7F00`, porque la app
 sobrescribe al launcher en `$0800`. Lee el archivo en bloques de 256 bytes y
 avanza la barra de la fila 26.
 
-La ROM usa `$3E00-$3FFF` como stack mientras lee la SD. Esas dos páginas de la
-app se leen en `$7D00-$7EFF` y se copian al final, así que un binario plano
-puede abarcar `$0800-$7CFF` sin corromperse al cargar.
+Desde el monitor v2.9.0 la ROM tiene su stack en `$0660-$07FF`, así que la app
+se lee de corrido en `$0800-$7EFF` (hasta 30.464 bytes).
 
-> ⚠️ Una app que llame a la ROM API no debe tener código ni datos en
-> `$3E00-$3FFF`: la ROM sigue usando esa zona como stack. El binario puede
-> llevar relleno ahí.
+> ⚠️ Una app que llame a la ROM API no debe escribir en `$0200-$07FF`
+> (variables y stack del monitor).
 
 Antes de saltar a la app se deja el vídeo como al encender (tilemap, fuente,
 sprites y paletas), para que no herede nada del menú.
@@ -201,15 +199,15 @@ sprites y paletas), para que no herede nada del menú.
 | Rango | Uso |
 |-------|-----|
 | `$0028-$007F` | Página cero del launcher (el monitor usa `$02-$27`) |
-| `$0800-$3DFF` | Código y datos (máximo 13.824 bytes; hoy 13.431) |
-| `$3E00-$3FFF` | Stack del monitor (**no usar**) |
-| `$4000-...` | BSS del launcher |
-| `$7C00-$7CFF` | Stack CC65 del launcher |
-| `$7D00-$7EFF` | Buffer del cargador |
+| `$0200-$07FF` | Variables y stack del monitor (**no usar**) |
+| `$0800-$7DFF` | Código, datos y BSS (máximo 30.208 bytes; hoy 13.461 + 529 de BSS) |
+| `$7E00-$7EFF` | Stack CC65 del launcher |
 | `$7F00-$7FFF` | Cargador |
 | `$BE40` / `$BF00` | Vídeo en ROM / ROM API |
 
-Con hardware de 16 KB, `startup.s` avisa por UART y vuelve al monitor.
+`startup.s` avisa por UART y vuelve al monitor si el monitor es anterior a la
+v2.9.0 (su puntero de stack en `$0E-$0F` apunta a `$3E00-$3FFF`) o si el
+hardware es de 16 KB.
 
 ### Menú HDMI
 
@@ -280,7 +278,7 @@ nada.
 
 ## 🛠️ Hardware Requerido
 
-- **Tang Nano 9K** con Monitor 6502 **v2.8.0 o posterior** y bitstream de **32 KB de RAM**
+- **Tang Nano 9K** con Monitor 6502 **v2.9.0 o posterior** y bitstream de **32 KB de RAM**
 - **SD Card** para almacenar las aplicaciones
 - **Display TM1638** (8 dígitos + 16 teclas) conectado al puerto `0xC000`
 - **Joystick Atari (DB9)** en el Puerto 1, bits 3-7

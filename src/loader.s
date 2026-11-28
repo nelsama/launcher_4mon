@@ -4,9 +4,8 @@
 ; El launcher vive en $0800 y la aplicacion lo sobrescribe, asi que el codigo
 ; que carga se copia antes a $7F00 (hardware de 32 KB).
 ;
-; La ROM usa $3E00-$3FFF como stack mientras lee la SD. Esas dos paginas de la
-; aplicacion se leen en $7D00-$7EFF y se copian a su sitio al final, cuando ya
-; no se llama mas a la ROM. Por eso el programa puede llegar hasta $7CFF.
+; Desde el monitor v2.9.0 la ROM tiene su stack en $0660-$07FF, asi que la
+; aplicacion se lee directamente en $0800-$7EFF.
 ; ============================================================================
 
         .export _loader_install, _loader_run, _loader_clean
@@ -24,8 +23,6 @@ PAL_LO          = $D814
 PAL_HI          = $D815
 
 APP             = $0800
-HOLE            = $3E           ; primera pagina del stack de la ROM
-SHADOW          = $7D           ; donde se leen las dos paginas del hueco
 
 BAR_COL         = 2             ; igual que LOAD_COL / LOAD_W / LOAD_ROW en main.c
 BAR_W           = 36
@@ -60,12 +57,7 @@ _loader_run:
         lda #BAR_COL
         sta bcol
 next:   lda page
-        cmp #HOLE
-        bcc direct
-        cmp #HOLE+2
-        bcs direct
-        adc #SHADOW-HOLE        ; C=0
-direct: sta $F1
+        sta $F1
         lda #0
         sta $F0
         sta $F2
@@ -99,20 +91,7 @@ bardone:
 
         jsr MFS_CLOSE
         jsr _loader_clean
-        lda page                ; copiar el hueco solo si la app llega a el
-        cmp #HOLE+1
-        bcc start
-        ldx #0
-@copy:  lda SHADOW*256,x
-        sta HOLE*256,x
-        lda page                ; segunda pagina, si tambien se cargo
-        cmp #HOLE+2
-        bcc @one
-        lda SHADOW*256+256,x
-        sta HOLE*256+256,x
-@one:   inx
-        bne @copy
-start:  jsr APP
+        jsr APP
         jmp $8000               ; si la aplicacion retorna, al monitor
 
 ; void loader_clean(void)   deja el video como al encender
