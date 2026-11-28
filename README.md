@@ -49,7 +49,8 @@ El display TM1638 muestra el **nombre del archivo** seleccionado (8 caracteres).
 - ✅ Vídeo con las rutinas de la ROM (`rom_vc_*`), sin enlazar librerías
 - ✅ Si la app retorna, vuelve al monitor
 - ✅ Display TM1638 se apaga al salir al monitor
-- ✅ HDMI: lista completa, panel de detalle, logo y fondo de estrellas animado
+- ✅ HDMI: lista completa, panel de detalle con icono por tipo de archivo, logo y fondo de estrellas animado
+- ✅ Los archivos que no son programas (`.TXT`, `.DAT`, `.INI`...) se listan pero no se ejecutan
 - ✅ Display TM1638 apagable con el joystick (elimina ruido en el audio)
 - ✅ `romapi.h` sin modificar
 
@@ -205,7 +206,7 @@ sprites y paletas), para que no herede nada del menú.
 |-------|-----|
 | `$0028-$007F` | Página cero del launcher (el monitor usa `$02-$27`) |
 | `$0200-$07FF` | Variables y stack del monitor (**no usar**) |
-| `$0800-$7DFF` | Código, datos y BSS (máximo 30.208 bytes; hoy 13.461 + 529 de BSS) |
+| `$0800-$7DFF` | Código, datos y BSS (máximo 30.208 bytes; hoy 14.663 + 557 de BSS) |
 | `$7E00-$7EFF` | Stack CC65 del launcher |
 | `$7F00-$7FFF` | Cargador |
 | `$BE40` / `$BF00` | Vídeo en ROM / ROM API |
@@ -236,6 +237,28 @@ menos se deja una fila libre entre ellas.
 La entrada 15 (paleta 3, color 3) es también `BG_COLOR`; por eso la selección
 usa tinta del color del fondo sobre relleno claro. Las paletas sobreviven al
 reset: `video_init()` carga las 32 entradas.
+
+#### Iconos por tipo de archivo
+
+El panel de detalle muestra un icono de 16×16 (al doble) según la extensión:
+
+| Extensión | Icono | Color | Encima | ¿Se ejecuta? |
+|-----------|-------|-------|--------|:------------:|
+| `.BIN` | chip | verde | inicial | sí |
+| sin extensión | chip | magenta | inicial | sí |
+| `.TXT` | hoja con renglones | azul | — | no |
+| `.DAT` | cilindro | azul | — | no |
+| `.INI`, `.CFG` | engranaje | ámbar | — | no |
+| `.SID` | nota | ámbar | — | no |
+| otra | hoja en blanco | gris | `?` | no |
+
+Los archivos que no son programas se listan, pero el panel dice `NO ES APP` y
+ENTER solo muestra `NO EJECUTABLE`: cargarlos en `$0800` colgaría la placa.
+
+Solo hay un icono en pantalla, así que todos usan la paleta de sprite 0, que
+se recarga con los colores del tipo. Los 4 patrones del icono (2-5) y el de la
+letra (6) se cargan al cambiar la selección; la paleta 3 es la de las
+estrellas y la letra.
 
 Para cambiar los gráficos, editar `tools/gen_gfx.mjs` y ejecutar
 `node tools/gen_gfx.mjs`. Compilar no requiere Node.

@@ -24,13 +24,23 @@
 /* --- Patrones de sprite --- */
 #define SP_STAR       0
 #define SP_STAR2      1
-#define SP_CHIP       2      /* 4 patrones (16x16) */
-#define SP_COUNT      6
-#define SP_LETTER     6      /* inicial de la app; se carga al vuelo */
+#define SP_COUNT      2      /* patrones fijos (estrellas) */
+#define SP_ICON       2      /* 4 patrones (16x16): icono, se carga al vuelo */
+#define SP_LETTER     6      /* letra sobre el icono; se carga al vuelo */
+
+/* --- Iconos: 4 patrones de 8x8 cada uno (32 bytes por plano) --- */
+#define ICON_CHIP     0      /* programa */
+#define ICON_TEXT     1      /* hoja con renglones */
+#define ICON_DATA     2      /* cilindro */
+#define ICON_CONFIG   3      /* engranaje */
+#define ICON_MUSIC    4      /* nota */
+#define ICON_UNKNOWN  5      /* hoja en blanco */
+#define ICON_COUNT    6
 
 extern const uint8_t gfx_font[512];    /* 1bpp, $20-$5F */
 extern const uint8_t gfx_logo[576];        /* 1bpp */
 extern const uint8_t gfx_ui0[104], gfx_ui1[104];
-extern const uint8_t gfx_spr0[48], gfx_spr1[48];
+extern const uint8_t gfx_spr0[16], gfx_spr1[16];
+extern const uint8_t gfx_icon0[ICON_COUNT * 32], gfx_icon1[ICON_COUNT * 32];
 
 #endif

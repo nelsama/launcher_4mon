@@ -52,7 +52,8 @@
 #define PAL_TEXT    2   /* panel / sombra / blanco */
 #define PAL_SEL     3   /* ambar / ambar / BG_COLOR */
 
-/* Paletas de sprite: 0-2 colores del chip, 3 estrellas y letra */
+/* Paletas de sprite: 0 icono (se recarga segun el tipo), 3 estrellas y letra */
+#define SPAL_ICON   0
 #define SPAL_STAR   3
 
 /* Flags de sprite */
@@ -80,11 +81,11 @@
 
 /* Sprites */
 #define SPR_LETTER  0
-#define SPR_CHIP    1       /* 1-4 */
+#define SPR_ICON    1       /* 1-4 */
 #define SPR_STARS   5
 #define NUM_STARS   14
-#define CHIP_X      244
-#define CHIP_Y      88
+#define ICON_X      244
+#define ICON_Y      88
 
 /* Filas del listado por UART (ventana con scroll) */
 #define UART_LIST_ROWS  10
@@ -104,7 +105,42 @@
 typedef struct {
     char     name[13];
     uint16_t size;
+    uint8_t  type;                  /* FT_* */
 } app_entry_t;
+
+/* Tipos de archivo, por la extension. Solo los dos primeros se ejecutan. */
+#define FT_BIN      0               /* .BIN */
+#define FT_NOEXT    1               /* sin extension */
+#define FT_TEXT     2               /* .TXT */
+#define FT_DATA     3               /* .DAT */
+#define FT_CONFIG   4               /* .INI .CFG */
+#define FT_MUSIC    5               /* .SID */
+#define FT_UNKNOWN  6
+#define FT_RUNNABLE(t)  ((t) <= FT_NOEXT)
+
+/* Extensiones reconocidas (3 letras cada una) y su tipo */
+static const char ext_names[] = "BINTXTDATINICFGSID";
+static const uint8_t ext_types[] = {
+    FT_BIN, FT_TEXT, FT_DATA, FT_CONFIG, FT_CONFIG, FT_MUSIC
+};
+
+/* Por tipo: icono, colores (paleta de sprite 0) y nombre en el panel */
+static const uint8_t ft_icon[] = {
+    ICON_CHIP, ICON_CHIP, ICON_TEXT, ICON_DATA,
+    ICON_CONFIG, ICON_MUSIC, ICON_UNKNOWN
+};
+static const uint16_t ft_pal[][4] = {
+    { 0x000, 0x083, 0x052, 0x8FA },     /* verde   */
+    { 0x000, 0xA25, 0x603, 0xFAC },     /* magenta */
+    { 0x000, 0x25C, 0x138, 0xACF },     /* azul    */
+    { 0x000, 0x25C, 0x138, 0xACF },     /* azul    */
+    { 0x000, 0xC80, 0x730, 0xFE8 },     /* ambar   */
+    { 0x000, 0xC80, 0x730, 0xFE8 },     /* ambar   */
+    { 0x000, 0x89C, 0x459, 0xFFF }      /* gris    */
+};
+static const char * const ft_name[] = {
+    "PROGRAMA", "PROGRAMA", "TEXTO", "DATOS", "CONFIG", "MUSICA", "DESCONOCIDO"
+};
 
 static app_entry_t apps[MAX_APPS];
 static uint8_t  app_count;
@@ -133,10 +169,10 @@ static const uint16_t pal_init[32] = {
     0x000, 0x114, 0x27E, 0xAEF,     /* 1 ACCENT */
     0x000, 0x114, 0x002, 0xFFF,     /* 2 TEXT   */
     0x000, 0xFB2, 0xFC3, 0x002,     /* 3 SEL (sin sombra); la 15 es BG_COLOR */
-    0x000, 0x083, 0x052, 0x8FA,     /* sprites: chip verde   */
-    0x000, 0xA25, 0x603, 0xFAC,     /*          chip magenta */
-    0x000, 0x25C, 0x138, 0xACF,     /*          chip azul    */
-    0x000, 0x459, 0x89C, 0xFFF      /*          estrellas    */
+    0x000, 0x083, 0x052, 0x8FA,     /* sprites: icono (cambia con el tipo) */
+    0x000, 0x000, 0x000, 0x000,     /*          libre      */
+    0x000, 0x000, 0x000, 0x000,     /*          libre      */
+    0x000, 0x459, 0x89C, 0xFFF      /*          estrellas y letra */
 };
 
 /* Latido del color de la barra de seleccion */
@@ -375,16 +411,54 @@ static void hex16(char *p, uint16_t n) {
     }
 }
 
+/* Icono del tipo de archivo y su letra: la inicial en blanco sobre el chip,
+ * un '?' oscuro sobre la hoja en blanco y nada sobre los demas. */
+static void draw_icon(uint8_t type, char first) {
+    static const uint8_t none[8] = { 0 };
+    uint8_t icon = ft_icon[type];
+    uint16_t off = (uint16_t)icon << 5;
+    const uint8_t *g;
+    uint8_t c;
+    uint8_t i;
+
+    for (i = 0; i < 4; i++) {
+        rom_vc_load_spr_pattern(SP_ICON + i, gfx_icon0 + off, gfx_icon1 + off);
+        off += 8;
+    }
+    rom_vc_pal_load_spr(SPAL_ICON, ft_pal[type]);
+
+    if (icon == ICON_CHIP) {
+        c = (uint8_t)first;
+        if (c >= 'a' && c <= 'z') c -= 32;
+        if (c < 0x20 || c > 0x5F) c = '?';
+        g = gfx_font + ((uint16_t)(uint8_t)(c - 0x20) << 3);
+        rom_vc_load_spr_pattern(SP_LETTER, g, g);              /* color 3 */
+    } else if (icon == ICON_UNKNOWN) {
+        g = gfx_font + (('?' - 0x20) << 3);
+        rom_vc_load_spr_pattern(SP_LETTER, g, none);           /* color 1 */
+    } else {
+        rom_vc_load_spr_pattern(SP_LETTER, none, none);
+    }
+}
+
 static void draw_detail(void) {
     app_entry_t *a = &apps[selected];
     char range[12];
-    const uint8_t *g;
     uint8_t c;
 
     text_center(16, a->name, PAL_TEXT);
 
     text(DET_X, 18, "BYTES", 6, PAL_MUTED);
     text(DET_X + 6, 18, dec(a->size, 5), 5, PAL_TEXT);
+
+    draw_icon(a->type, a->name[0]);
+
+    if (!FT_RUNNABLE(a->type)) {
+        text(DET_X, 20, ft_name[a->type], DET_W, PAL_TEXT);
+        text(DET_X, 22, "NO ES APP", DET_W, PAL_SEL);
+        text(DET_X, 23, "", DET_W, PAL_TEXT);
+        goto counter;
+    }
 
     range[0] = '$';
     hex16(range + 1, LOAD_ADDR);
@@ -409,29 +483,22 @@ static void draw_detail(void) {
     }
     draw_bar(DET_X, 23, DET_W, c);
 
-    /* Inicial de la app sobre el chip */
-    c = (uint8_t)a->name[0];
-    if (c >= 'a' && c <= 'z') c -= 32;
-    if (c < 0x20 || c > 0x5F) c = '?';
-    g = gfx_font + ((uint16_t)(uint8_t)(c - 0x20) << 3);
-    rom_vc_load_spr_pattern(SP_LETTER, g, g);
-
-    /* Contador */
+counter:
     text(DET_X, 9, "APP", 6, PAL_MUTED);
     text(DET_X + 6, 9, dec(selected + 1, 2), 2, PAL_TEXT);
     text(DET_X + 8, 9, "/", 1, PAL_MUTED);
     text(DET_X + 9, 9, dec(app_count, 2), 2, PAL_MUTED);
 }
 
-static void place_chip(void) {
-    uint8_t y = CHIP_Y + ((frame >> 5) & 1);
-    uint8_t flags = SPR_2X | (selected % 3);
+static void place_icon(void) {
+    uint8_t y = ICON_Y + ((frame >> 5) & 1);
+    uint8_t flags = SPR_2X | SPAL_ICON;
 
-    sprite(SPR_LETTER, CHIP_X + 8, y + 9, SPR_2X | SPAL_STAR);
-    sprite(SPR_CHIP, CHIP_X, y, flags);
-    sprite(SPR_CHIP + 1, CHIP_X + 16, y, flags);
-    sprite(SPR_CHIP + 2, CHIP_X, y + 16, flags);
-    sprite(SPR_CHIP + 3, CHIP_X + 16, y + 16, flags);
+    sprite(SPR_LETTER, ICON_X + 8, y + 9, SPR_2X | SPAL_STAR);
+    sprite(SPR_ICON, ICON_X, y, flags);
+    sprite(SPR_ICON + 1, ICON_X + 16, y, flags);
+    sprite(SPR_ICON + 2, ICON_X, y + 16, flags);
+    sprite(SPR_ICON + 3, ICON_X + 16, y + 16, flags);
 }
 
 /* Carga patrones y paletas. Se hace con la pantalla vacia. */
@@ -519,8 +586,8 @@ static void draw_menu(void) {
     draw_help();
 
     sprite_tile(SPR_LETTER, SP_LETTER);
-    for (i = 0; i < 4; i++) sprite_tile(SPR_CHIP + i, SP_CHIP + i);
-    place_chip();
+    for (i = 0; i < 4; i++) sprite_tile(SPR_ICON + i, SP_ICON + i);
+    place_icon();
 }
 
 /* Un paso de animacion; se llama al entrar en VBLANK. */
@@ -539,7 +606,7 @@ static void animate(void) {
         if ((frame & 7) == 0) {
             rom_vc_pal_set_bg(PAL_SEL, 1, sel_pulse[(frame >> 3) & 7]);
         }
-        if ((frame & 31) == 0) place_chip();
+        if ((frame & 31) == 0) place_icon();
     }
     frame++;
 }
@@ -563,6 +630,32 @@ static void tm1638_show_filename(const char *name) {
  * SD Y EJECUCION
  * ============================================================================ */
 
+/* Tipo por la extension (nombres 8.3, sin distinguir mayusculas). */
+static uint8_t file_type(const char *name) {
+    const char *dot = 0;
+    const char *e;
+    char c;
+    uint8_t i;
+    uint8_t k;
+
+    for (; *name; name++) {
+        if (*name == '.') dot = name;
+    }
+    if (!dot) return FT_NOEXT;
+    if (name - dot != 4) return FT_UNKNOWN;     /* extension de 3 letras */
+
+    for (i = 0; i < sizeof(ext_types); i++) {
+        e = ext_names + i * 3;
+        for (k = 0; k < 3; k++) {
+            c = dot[1 + k];
+            if (c >= 'a' && c <= 'z') c -= 32;
+            if (c != e[k]) break;
+        }
+        if (k == 3) return ext_types[i];
+    }
+    return FT_UNKNOWN;
+}
+
 static void scan_apps(void) {
     rom_mfs_fileinfo_t info;
     uint8_t i;
@@ -585,6 +678,7 @@ static void scan_apps(void) {
         for (j = 0; j < 12; j++) apps[app_count].name[j] = info.name[j];
         apps[app_count].name[12] = '\0';
         apps[app_count].size = info.size;
+        apps[app_count].type = file_type(apps[app_count].name);
         app_count++;
     }
 }
@@ -603,6 +697,14 @@ static void quit_to_monitor(void) {
 static void launch_app(void) {
     app_entry_t *a = &apps[selected];
     const char *err;
+
+    if (!FT_RUNNABLE(a->type)) {
+        uart_print("\r\n  ");
+        uart_print(a->name);
+        uart_print(": ");
+        err = "NO EJECUTABLE";
+        goto fail;
+    }
 
     uart_print("\r\n  Cargando ");
     uart_print(a->name);
@@ -626,6 +728,7 @@ static void launch_app(void) {
     }
 
     uart_print("  ");
+fail:
     uart_print(err);
     uart_print("\r\n");
     message(err, PAL_ACCENT);
@@ -700,7 +803,7 @@ static void move_to(uint8_t n) {
     draw_row(old);
     draw_row(n);
     draw_detail();
-    place_chip();
+    place_icon();
     uart_show_list();
     tm1638_show_filename(apps[n].name);
 }
@@ -714,7 +817,7 @@ int main(void) {
     uint8_t act;
 
     if (!rom_vc_present()) {
-        uart_print("\r\nEl launcher necesita el monitor v2.8.0 o posterior\r\n");
+        uart_print("\r\nEl launcher necesita el monitor v2.9.0 o posterior\r\n");
         SYSFLAGS = SYSFLAG_NOBOOT;
         return 0;                   /* startup.s vuelve al monitor */
     }
