@@ -2,6 +2,11 @@
 
 **Lanzador de aplicaciones** para el **Monitor 6502** en Tang Nano 9K. Escanea la SD Card, lista los binarios disponibles y permite seleccionarlos y ejecutarlos. La salida va **simultáneamente** a la terminal serie (UART), al **display HDMI** (core de vídeo) y al **display TM1638**. La entrada acepta UART, joystick Atari y los botones del TM1638.
 
+> **Compatibilidad:** requiere el **Monitor 6502 v2.9.0 o posterior** y el
+> hardware de **32 KB de RAM**. Con un monitor anterior (stack en
+> `$3E00-$3FFF`) el launcher lo avisa por UART y vuelve al monitor; para esos
+> monitores, usar el commit `535f716` del launcher.
+
 ## 🎮 Controles
 
 ### UART (terminal serial)
