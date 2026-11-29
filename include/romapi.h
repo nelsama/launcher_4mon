@@ -5,8 +5,8 @@
  * Los programas standalone pueden llamar estas funciones sin incluir
  * las librerias, ahorrando espacio en RAM.
  * 
- * JUMP TABLE: $BF00 - $BF86 (45 funciones)
- * MAGIC:      $BF87 - "ROMAPI" (7 bytes, verificado en v2.8.0)
+ * JUMP TABLE: $BF00 - $BF86 (45 funciones) y $BF8E - $BF9F (6, carpetas)
+ * MAGIC:      $BF87 - "ROMAPI" + version (7 bytes; $31 = v3.1.0, $32 = v3.2.0)
  * VIDEO:      $BE40 - "VC" + tabla de 50 funciones (v2.8.0+, ver seccion 4)
  * 
  * 
@@ -70,7 +70,16 @@
  * $BF81     mfs_load_run       [ZP]      $F4=name, $F6=addr
  * $BF84     mfs_seek(offset)   fastcall  offset en AX
  * $BF87     Magic "ROMAPI"     -         Identificador + version
- * 
+ * $BF8E     fat_cd(path)       fastcall  path en AX ("/", "..", "A/B")
+ * $BF91     fat_mkdir(name)    fastcall  name en AX
+ * $BF94     fat_rmdir(name)    fastcall  name en AX (carpeta vacia)
+ * $BF97     fat_cwd()          fastcall  retorna puntero a la ruta en AX
+ * $BF9A     fat_dirlist        [ZP]      $F4=index, $F5=info ptr
+ * $BF9D     fat_readdir        [ZP]      $F0=buf, $F2=primera, $F4=max (v3.2.0)
+ *
+ * NOTA: las carpetas ($BF8E-$BF9A) existen desde v3.1.0: comprobar que el
+ *       byte de version ($BF8D) es $31 o mayor antes de llamarlas;
+ *       fat_readdir ($BF9D) existe desde v3.2.0 (byte de version $32).
  * NOTA: i2c_start ($BF60), i2c_write ($BF6C) e i2c_read ($BF6F) leen
  *       parametros del stack CC65 del MONITOR (puntero en $0E) y no tienen
  *       wrapper ZP: no funcionan desde un programa con su propio stack, ni
@@ -78,6 +87,8 @@
  *       i2c-6502-cc65. Ademas, i2c_write e i2c_read escriben en $20-$21.
  * NOTA: mfs_list ($BF12) devuelve 15 bytes $EA en monitores anteriores a
  *       v2.8.0.
+ * NOTA: sd_read_sector ($BF72) y sd_write_sector ($BF75) intercambiaban
+ *       las dos mitades del sector antes de v2.9.1 (sector 5 -> 327680).
  *
  * ===========================================================================
  * PRESERVACION DE REGISTROS
@@ -96,7 +107,8 @@
  * (ptr1 = $16, ptr2 = $18, tmp1 = $1E, sreg = $10...). En concreto:
  *
  *   uart_puts ($BF1E) escribe ptr1 y ptr1+1.  <- CUIDADO
- *   mfs_read ($BF09), mfs_read_ext ($BF27) usan $F0-$F3.
+ *   mfs_read ($BF09), mfs_read_ext ($BF27) usan $F0-$F3; fat_readdir
+ *   ($BF9D) usa $F0-$F4 y fat_dirlist ($BF9A) $F4-$F6.
  *   mfs_list ($BF12), mfs_create ($BF3C), mfs_write ($BF3F),
  *   mfs_load_file ($BF7E), mfs_load_run ($BF81),
  *   sd_read_sector ($BF72), sd_write_sector ($BF75)
@@ -140,7 +152,11 @@
 #define ROMAPI_SD_IS_READY      0xBF78
 #define ROMAPI_SD_GET_TYPE      0xBF7B
 
-/* --- MicroFS (Sistema de archivos) --- */
+/* --- Archivos ---
+ * Desde la v3.0.0 son FAT16/FAT32 (solo el directorio raiz, nombres 8.3,
+ * hasta 65535 bytes por archivo). Conservan los nombres mfs_* de MicroFS y
+ * el mismo comportamiento: create reserva el tamaño y deja el archivo
+ * abierto, write no agranda el archivo, list da los primeros 16. */
 #define ROMAPI_MFS_MOUNT        0xBF03
 #define ROMAPI_MFS_OPEN         0xBF06
 #define ROMAPI_MFS_READ         0xBF09    /* [ZP] usa $F0-$F3 */
@@ -193,6 +209,15 @@
 /* --- Identificador ROM API --- */
 #define ROMAPI_MAGIC_ADDR       0xBF87
 #define ROMAPI_MAGIC            "ROMAPI"
+#define ROMAPI_VERSION_ADDR     0xBF8D    /* $31 = v3.1 (carpetas), $32 = v3.2 (fat_readdir) */
+
+/* --- Carpetas (v3.1.0+) --- */
+#define ROMAPI_FAT_CD           0xBF8E
+#define ROMAPI_FAT_MKDIR        0xBF91
+#define ROMAPI_FAT_RMDIR        0xBF94
+#define ROMAPI_FAT_CWD          0xBF97
+#define ROMAPI_FAT_DIRLIST      0xBF9A    /* [ZP] usa $F4-$F6 */
+#define ROMAPI_FAT_READDIR      0xBF9D    /* [ZP] usa $F0-$F4, v3.2.0+ */
 
 /* --- Carga y ejecución desde SD --- */
 #define ROMAPI_MFS_LOAD_FILE    0xBF7E
@@ -235,7 +260,7 @@
 #define rom_sd_is_ready()       (((uint8_t (*)(void))ROMAPI_SD_IS_READY)())
 #define rom_sd_get_type()       (((uint8_t (*)(void))ROMAPI_SD_GET_TYPE)())
 
-/* --- MicroFS (fastcall) --- */
+/* --- Archivos (fastcall) --- */
 #define rom_mfs_mount()         (((uint8_t (*)(void))ROMAPI_MFS_MOUNT)())
 #define rom_mfs_seek(offset)    (((uint8_t (*)(uint16_t))ROMAPI_MFS_SEEK)(offset))
 #define rom_mfs_open(name)      \
@@ -247,6 +272,18 @@
     (*(volatile uint16_t*)0xF4 = (uint16_t)(name), \
      ((uint8_t (*)(void))ROMAPI_MFS_DELETE)())
 #define rom_mfs_format()        (((uint8_t (*)(void))ROMAPI_MFS_FORMAT)())
+
+/* --- Carpetas (fastcall, v3.1.0+). Las mfs_* trabajan en la carpeta
+ *     actual. fat_cd acepta rutas: "JUEGOS", "/JUEGOS/NIVEL1", "..", "/";
+ *     si falla no cambia de carpeta. La ruta tiene como mucho 39
+ *     caracteres (si no, MFS_ERR_FULL). rmdir solo borra carpetas vacias
+ *     (si no, MFS_ERR_NOTEMPTY). --- */
+#define rom_has_dirs()          (*(volatile uint8_t*)ROMAPI_VERSION_ADDR >= 0x31)
+#define rom_has_readdir()       (*(volatile uint8_t*)ROMAPI_VERSION_ADDR >= 0x32)
+#define rom_fat_cd(path)        (((uint8_t (*)(const char*))ROMAPI_FAT_CD)(path))
+#define rom_fat_mkdir(name)     (((uint8_t (*)(const char*))ROMAPI_FAT_MKDIR)(name))
+#define rom_fat_rmdir(name)     (((uint8_t (*)(const char*))ROMAPI_FAT_RMDIR)(name))
+#define rom_fat_cwd()           (((const char* (*)(void))ROMAPI_FAT_CWD)())
 
 /* --- UART --- */
 #define rom_uart_init()         (((void (*)(void))ROMAPI_UART_INIT)())
@@ -328,6 +365,36 @@ typedef struct {
      *(volatile uint16_t*)0xF5 = (uint16_t)(info), \
      ((uint8_t (*)(void))ROMAPI_MFS_LIST)())
 
+/* fat_dirlist (v3.1.0+):  $F4 = index (0-127),  $F5-$F6 = info ptr.
+ * Como mfs_list, pero da las subcarpetas de la carpeta actual (size = 0).
+ * Retorna MFS_ERR_NOTFOUND cuando no hay mas. */
+#define rom_fat_dirlist_via_zp(index, info) \
+    (*(volatile uint8_t*)0xF4 = (index), \
+     *(volatile uint16_t*)0xF5 = (uint16_t)(info), \
+     ((uint8_t (*)(void))ROMAPI_FAT_DIRLIST)())
+
+/* fat_readdir (v3.2.0+):  $F0-$F1 = buffer,  $F2-$F3 = primera entrada
+ * (0 = la primera),  $F4 = cuantas como mucho (1-255).
+ * Lee la carpeta actual de una sola pasada: copia archivos y carpetas
+ * visibles (sin . y ..), en el orden del disco, como registros
+ * rom_fat_dirent_t, y retorna cuantos copio (0 = no hay mas). Mucho mas
+ * rapido que pedir las entradas de una en una; sin el limite de 16 de
+ * mfs_list. Para mas de 255, llamar otra vez con primera = 255, 510... */
+typedef struct {
+    char     name[12];      /* terminado en 0 */
+    uint16_t size;          /* 0 en las carpetas */
+    uint8_t  type;          /* FAT_TYPE_FILE o FAT_TYPE_DIR */
+    uint8_t  reserved;      /* 0 */
+} rom_fat_dirent_t;
+#define FAT_TYPE_FILE   0
+#define FAT_TYPE_DIR    1
+
+#define rom_fat_readdir_via_zp(buf, first, max) \
+    (*(volatile uint16_t*)0xF0 = (uint16_t)(buf), \
+     *(volatile uint16_t*)0xF2 = (first), \
+     *(volatile uint8_t*)0xF4 = (max), \
+     ((uint8_t (*)(void))ROMAPI_FAT_READDIR)())
+
 /* mfs_create:  $F4-$F5 = name ptr,  $F6-$F7 = size */
 #define rom_mfs_create_via_zp(name, size) \
     (*(volatile uint16_t*)0xF4 = (uint16_t)(name), \
@@ -391,13 +458,14 @@ typedef struct {
 #define SD_ERROR_READ       0x04
 #define SD_ERROR_WRITE      0x05
 
-/* MicroFS */
+/* Archivos (mfs_*) */
 #define MFS_OK              0
 #define MFS_ERR_DISK        1
-#define MFS_ERR_NOFS        2
+#define MFS_ERR_NOFS        2   /* la SD no tiene FAT16/FAT32 */
 #define MFS_ERR_NOTFOUND    3
 #define MFS_ERR_FULL        4
 #define MFS_ERR_EXISTS      5
+#define MFS_ERR_NOTEMPTY    6   /* fat_rmdir: la carpeta tiene archivos */
 
 /* XMODEM */
 #define XMODEM_ERROR_TIMEOUT   -1
@@ -430,7 +498,20 @@ typedef struct {
  *       }
  *   }
  * 
- *  Sector raw (via ZP wrapper) 
+ *  Carpetas (v3.1.0+)
+ *   if (rom_has_dirs()) {
+ *       rom_fat_mkdir("JUEGOS");
+ *       if (rom_fat_cd("/JUEGOS") == MFS_OK) {
+ *           // rom_mfs_open, create, list... ahora trabajan en /JUEGOS
+ *           rom_uart_puts(rom_fat_cwd());   // "/JUEGOS"
+ *       }
+ *       for (i = 0; rom_fat_dirlist_via_zp(i, &info) == MFS_OK; i++) {
+ *           // info.name = nombre de cada subcarpeta
+ *       }
+ *       rom_fat_cd("..");
+ *   }
+ *
+ *  Sector raw (via ZP wrapper)
  *   rom_sd_read_sector_via_zp(0, buffer);  // leer sector 0
  * 
  *  UART (fastcall, directo) 

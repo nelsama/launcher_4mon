@@ -6,10 +6,14 @@
  * Lista los binarios de la SD y ejecuta el elegido. Salida simultanea por
  * HDMI, UART y TM1638; entrada por UART, joystick y TM1638.
  *
+ * Con el monitor v3.2.0 o posterior (fat_readdir) muestra carpetas, entra y
+ * sale de ellas y lista hasta 254 entradas por carpeta en paginas de 16. Con
+ * un monitor anterior lista los 16 primeros archivos, como antes.
+ *
  * Todo el video sale de la ROM del monitor (macros rom_vc_* de romapi.h).
  *
  * Mapa de memoria:
- *   $0660-$07FF  stack del monitor (NO USAR)
+ *   $0200-$07FF  variables y stack del monitor (NO USAR)
  *   $0800-$7DFF  launcher (codigo, datos y BSS)
  *   $7E00-$7EFF  stack CC65 del launcher
  *   $7F00-$7FFF  cargador (loader.s)
@@ -27,7 +31,9 @@
  * CONSTANTES
  * ============================================================================ */
 
-#define MAX_APPS            16      /* MFS_MAX_FILES del monitor */
+#define MAX_READ            254     /* entradas que se leen (+ ".." = 255) */
+#define OLD_MAX             16      /* mfs_list de los monitores anteriores */
+#define PAGE_ROWS           16      /* filas de la lista en pantalla */
 #define LOAD_ADDR           0x0800
 
 /* Tamano maximo de una aplicacion: $0800-$7EFF (ver loader.s) */
@@ -42,6 +48,9 @@
 /* Teclas del TM1638 */
 #define TM_KEY_UP           1
 #define TM_KEY_DOWN         2
+#define TM_KEY_PGUP         3
+#define TM_KEY_PGDN         4
+#define TM_KEY_BACK         6
 #define TM_KEY_QUIT         7
 #define TM_KEY_SELECT       8
 
@@ -64,6 +73,7 @@
 #define LOGO_COL    8
 #define LOGO_ROW    2
 #define SUB_ROW     6
+#define PATH_ROW    7       /* carpeta actual */
 #define PANEL_TOP   8
 #define PANEL_BOT   25
 #define LIST_L      1       /* panel de la lista: columnas 1-24 */
@@ -76,7 +86,7 @@
 #define DET_W       11
 #define LOAD_COL    2       /* barra de carga: igual que en loader.s */
 #define LOAD_W      36
-#define LOAD_ROW    26
+#define LOAD_ROW    26      /* tambien la primera fila de la ayuda */
 #define HELP_ROW    27
 
 /* Sprites */
@@ -96,15 +106,21 @@
 #define ACT_DOWN    2
 #define ACT_RUN     3
 #define ACT_QUIT    4
+#define ACT_PGUP    5
+#define ACT_PGDN    6
+#define ACT_BACK    7
 
 
 /* ============================================================================
  * DATOS
  * ============================================================================ */
 
+/* Mismo formato que rom_fat_dirent_t (fat_readdir escribe aqui directamente):
+ * el byte reservado guarda el tipo FT_*. */
 typedef struct {
-    char     name[13];
+    char     name[12];              /* terminado en 0 */
     uint16_t size;
+    uint8_t  kind;                  /* FAT_TYPE_FILE / FAT_TYPE_DIR */
     uint8_t  type;                  /* FT_* */
 } app_entry_t;
 
@@ -116,7 +132,10 @@ typedef struct {
 #define FT_CONFIG   4               /* .INI .CFG */
 #define FT_MUSIC    5               /* .SID */
 #define FT_UNKNOWN  6
+#define FT_DIR      7               /* carpeta */
+#define FT_UP       8               /* ".." */
 #define FT_RUNNABLE(t)  ((t) <= FT_NOEXT)
+#define FT_FOLDER(t)    ((t) >= FT_DIR)
 
 /* Extensiones reconocidas (3 letras cada una) y su tipo */
 static const char ext_names[] = "BINTXTDATINICFGSID";
@@ -127,7 +146,7 @@ static const uint8_t ext_types[] = {
 /* Por tipo: icono, colores (paleta de sprite 0) y nombre en el panel */
 static const uint8_t ft_icon[] = {
     ICON_CHIP, ICON_CHIP, ICON_TEXT, ICON_DATA,
-    ICON_CONFIG, ICON_MUSIC, ICON_UNKNOWN
+    ICON_CONFIG, ICON_MUSIC, ICON_UNKNOWN, ICON_FOLDER, ICON_FOLDER
 };
 static const uint16_t ft_pal[][4] = {
     { 0x000, 0x083, 0x052, 0x8FA },     /* verde   */
@@ -136,16 +155,26 @@ static const uint16_t ft_pal[][4] = {
     { 0x000, 0x25C, 0x138, 0xACF },     /* azul    */
     { 0x000, 0xC80, 0x730, 0xFE8 },     /* ambar   */
     { 0x000, 0xC80, 0x730, 0xFE8 },     /* ambar   */
-    { 0x000, 0x89C, 0x459, 0xFFF }      /* gris    */
+    { 0x000, 0x89C, 0x459, 0xFFF },     /* gris    */
+    { 0x000, 0xDB3, 0x962, 0xFE9 },     /* amarillo: carpeta */
+    { 0x000, 0xDB3, 0x962, 0xFE9 }      /* amarillo: ".." */
 };
 static const char * const ft_name[] = {
-    "PROGRAMA", "PROGRAMA", "TEXTO", "DATOS", "CONFIG", "MUSICA", "DESCONOCIDO"
+    "PROGRAMA", "PROGRAMA", "TEXTO", "DATOS", "CONFIG", "MUSICA", "DESCONOCIDO",
+    "CARPETA", "SUBIR"
 };
 
-static app_entry_t apps[MAX_APPS];
-static uint8_t  app_count;
+/* Entradas de la carpeta, en el orden del disco; order[] las pone con las
+ * carpetas primero. Con has_up, la entrada 0 es "..". */
+static app_entry_t ents[MAX_READ];
+static uint8_t  order[MAX_READ];
+static app_entry_t up_entry = { "..", 0, FAT_TYPE_DIR, FT_UP };
+static uint8_t  has_up;
+static uint8_t  has_dirs;           /* monitor v3.2.0+: carpetas y fat_readdir */
+static uint8_t  app_count;          /* entradas de la lista (con "..") */
 static uint8_t  selected;
 static uint8_t  scroll_offset;      /* solo para la UART */
+static char     came_from[12];      /* carpeta de la que se sube con ".." */
 
 static uint8_t  uart_lines_written;
 static uint8_t  uart_header_done;
@@ -190,6 +219,15 @@ static const uint8_t star_y[NUM_STARS] = {
  * UART
  * ============================================================================ */
 
+/* Entrada i de la lista (0 = ".." si hay carpeta de arriba). */
+static app_entry_t *entry(uint8_t i) {
+    if (has_up) {
+        if (i == 0) return &up_entry;
+        i--;
+    }
+    return &ents[order[i]];
+}
+
 static void uart_print(const char *s) {
     while (*s) rom_uart_putc(*s++);
 }
@@ -231,6 +269,7 @@ static void uart_show_list(void) {
     uint8_t n;
     uint8_t idx;
     uint8_t len;
+    app_entry_t *e;
 
     if (selected < scroll_offset) {
         scroll_offset = selected;
@@ -242,7 +281,13 @@ static void uart_show_list(void) {
         uart_put_line(SEP_EQ);
         uart_put_line("  APP LAUNCHER - Monitor 6502");
         uart_put_line(SEP_EQ);
-        uart_put_line("  W/S=Navegar  ENTER=Ejec  Q=Salir");
+        uart_put_line("  W/S=Mover  A/D=Pagina  ENTER=Abrir");
+        uart_put_line(has_dirs ? "  BS=Atras  Q=Salir" : "  Q=Salir");
+        if (has_dirs) {
+            uart_clear_line();
+            uart_print("  Carpeta: ");
+            uart_put_line(rom_fat_cwd());
+        }
         uart_put_line(SEP_DA);
         uart_header_done = 1;
     } else if (uart_lines_written) {
@@ -256,21 +301,26 @@ static void uart_show_list(void) {
 
     for (i = 0; i < n; i++) {
         idx = scroll_offset + i;
+        e = entry(idx);
         uart_clear_line();
         uart_print(idx == selected ? " > " : "   ");
-        uart_num(idx + 1);
+        uart_print(dec(idx + 1, 3));
         uart_print(": ");
-        uart_print(apps[idx].name);
-        for (len = 0; apps[idx].name[len]; len++) ;
+        uart_print(e->name);
+        for (len = 0; e->name[len]; len++) ;
         for (; len < 12; len++) rom_uart_putc(' ');
-        uart_print(" (");
-        uart_num(apps[idx].size);
-        uart_print(" bytes)\r\n");
+        if (FT_FOLDER(e->type)) {
+            uart_print(" <DIR>\r\n");
+        } else {
+            uart_print(" (");
+            uart_num(e->size);
+            uart_print(" bytes)\r\n");
+        }
     }
 
     uart_put_line(SEP_DA);
     uart_clear_line();
-    uart_print("  App ");
+    uart_print("  Item ");
     uart_num(selected + 1);
     rom_uart_putc('/');
     uart_num(app_count);
@@ -363,17 +413,37 @@ static void draw_panel(uint8_t l, uint8_t r) {
     }
 }
 
-/* Limpia las filas de abajo y pone la ayuda. */
+/* Limpia las filas de abajo y pone la ayuda (filas 26-28). */
 static void draw_help(void) {
     uint8_t x;
 
-    for (x = 0; x < 40; x++) cell(x, LOAD_ROW, T_BLANK, PAL_MUTED);
-    label(4, HELP_ROW, "W/S  K1/K2  JOY", PAL_ACCENT);
-    label(20, HELP_ROW, "mover", PAL_MUTED);
-    label(4, HELP_ROW + 1, "ENTER K8 FIRE", PAL_ACCENT);
-    label(18, HELP_ROW + 1, "cargar", PAL_MUTED);
-    label(26, HELP_ROW + 1, "Q K7", PAL_ACCENT);
-    label(31, HELP_ROW + 1, "salir", PAL_MUTED);
+    for (x = 0; x < 40; x++) {
+        cell(x, LOAD_ROW, T_BLANK, PAL_MUTED);
+        cell(x, HELP_ROW, T_BLANK, PAL_MUTED);
+        cell(x, HELP_ROW + 1, T_BLANK, PAL_MUTED);
+    }
+    label(2, LOAD_ROW, "W/S K1/K2 JOY", PAL_ACCENT);
+    label(16, LOAD_ROW, "mover", PAL_MUTED);
+    label(23, LOAD_ROW, "A/D K3/K4", PAL_ACCENT);
+    label(33, LOAD_ROW, "pagina", PAL_MUTED);
+    label(2, HELP_ROW, "ENTER K8 FIRE", PAL_ACCENT);
+    label(16, HELP_ROW, "abrir", PAL_MUTED);
+    if (has_dirs) {
+        label(23, HELP_ROW, "BS K6", PAL_ACCENT);
+        label(29, HELP_ROW, "atras", PAL_MUTED);
+    }
+    label(2, HELP_ROW + 1, "Q K7", PAL_ACCENT);
+    label(7, HELP_ROW + 1, "salir", PAL_MUTED);
+    label(23, HELP_ROW + 1, "JOY DER", PAL_ACCENT);
+    label(31, HELP_ROW + 1, "pag +", PAL_MUTED);
+}
+
+/* Carpeta actual, encima de la lista (solo con monitor v3.2.0+). */
+static void draw_path(void) {
+    uint8_t x;
+
+    for (x = 0; x < 40; x++) cell(x, PATH_ROW, T_BLANK, PAL_MUTED);
+    if (has_dirs) label(LIST_L, PATH_ROW, rom_fat_cwd(), PAL_MUTED);
 }
 
 /* Mensaje en la fila de la ayuda. */
@@ -387,17 +457,38 @@ static void message(const char *s, uint8_t pal) {
     label(LOAD_COL, HELP_ROW + 1, s, pal);
 }
 
+/* Fila de pantalla de la entrada i (dentro de su pagina). Con 8 entradas o
+ * menos se deja una fila libre entre ellas. */
+static uint8_t row_of(uint8_t i) {
+    i &= PAGE_ROWS - 1;
+    return LIST_ROW + (app_count > 8 ? i : i << 1);
+}
+
 static void draw_row(uint8_t i) {
-    /* Con pocas apps se deja una fila libre entre ellas */
-    uint8_t row = LIST_ROW + (app_count > 8 ? i : i << 1);
+    uint8_t row = row_of(i);
     uint8_t sel = (i == selected);
     uint8_t pal = sel ? PAL_SEL : PAL_TEXT;
     uint8_t dim = sel ? PAL_SEL : PAL_MUTED;
+    app_entry_t *e = entry(i);
 
     text(LIST_X, row, sel ? ">" : "", 1, pal);
-    text(LIST_X + 1, row, dec(i + 1, 2), 3, dim);
-    text(LIST_X + 4, row, apps[i].name, 12, pal);
-    text(LIST_X + 16, row, dec(apps[i].size, 5), 6, dim);
+    text(LIST_X + 1, row, dec(i + 1, 3), 4, dim);
+    text(LIST_X + 5, row, e->name, 12, pal);
+    text(LIST_X + 17, row, FT_FOLDER(e->type) ? "<DIR>" : dec(e->size, 5), 5, dim);
+}
+
+/* La pagina de la entrada seleccionada; las filas sobrantes, en blanco. */
+static void draw_list(void) {
+    uint8_t first = selected & (uint8_t)~(PAGE_ROWS - 1);
+    uint8_t r;
+
+    for (r = 0; r < PAGE_ROWS; r++) {
+        if (first + r < app_count) {
+            draw_row(first + r);
+        } else if (app_count > 8) {
+            text(LIST_X, LIST_ROW + r, "", LIST_R - LIST_X, PAL_TEXT);
+        }
+    }
 }
 
 static void hex16(char *p, uint16_t n) {
@@ -442,16 +533,23 @@ static void draw_icon(uint8_t type, char first) {
 }
 
 static void draw_detail(void) {
-    app_entry_t *a = &apps[selected];
+    app_entry_t *a = entry(selected);
     char range[12];
     uint8_t c;
 
     text_center(16, a->name, PAL_TEXT);
+    draw_icon(a->type, a->name[0]);
+
+    if (FT_FOLDER(a->type)) {
+        text(DET_X, 18, ft_name[a->type], DET_W, PAL_TEXT);
+        text(DET_X, 20, "", DET_W, PAL_TEXT);
+        text(DET_X, 22, a->type == FT_UP ? "VOLVER" : "ENTRAR", DET_W, PAL_SEL);
+        text(DET_X, 23, "", DET_W, PAL_TEXT);
+        goto counter;
+    }
 
     text(DET_X, 18, "BYTES", 6, PAL_MUTED);
     text(DET_X + 6, 18, dec(a->size, 5), 5, PAL_TEXT);
-
-    draw_icon(a->type, a->name[0]);
 
     if (!FT_RUNNABLE(a->type)) {
         text(DET_X, 20, ft_name[a->type], DET_W, PAL_TEXT);
@@ -484,10 +582,15 @@ static void draw_detail(void) {
     draw_bar(DET_X, 23, DET_W, c);
 
 counter:
-    text(DET_X, 9, "APP", 6, PAL_MUTED);
-    text(DET_X + 6, 9, dec(selected + 1, 2), 2, PAL_TEXT);
-    text(DET_X + 8, 9, "/", 1, PAL_MUTED);
-    text(DET_X + 9, 9, dec(app_count, 2), 2, PAL_MUTED);
+    text(DET_X, 9, "N", 2, PAL_MUTED);
+    text(DET_X + 2, 9, dec(selected + 1, 3), 3, PAL_TEXT);
+    text(DET_X + 5, 9, "/", 1, PAL_MUTED);
+    text(DET_X + 6, 9, dec(app_count, 3), 5, PAL_MUTED);
+    text(DET_X, 24, "PAG", 4, PAL_MUTED);
+    text(DET_X + 4, 24, dec((selected >> 4) + 1, 2), 2, PAL_TEXT);
+    text(DET_X + 6, 24, "/", 1, PAL_MUTED);
+    text(DET_X + 7, 24, dec((uint8_t)((app_count + PAGE_ROWS - 1) >> 4), 2), 4,
+         PAL_MUTED);
 }
 
 static void place_icon(void) {
@@ -579,9 +682,10 @@ static void draw_header(void) {
 static void draw_menu(void) {
     uint8_t i;
 
+    draw_path();
     draw_panel(LIST_L, LIST_R);
     draw_panel(DET_L, DET_R);
-    for (i = 0; i < app_count; i++) draw_row(i);
+    draw_list();
     draw_detail();
     draw_help();
 
@@ -656,31 +760,61 @@ static uint8_t file_type(const char *name) {
     return FT_UNKNOWN;
 }
 
-static void scan_apps(void) {
-    rom_mfs_fileinfo_t info;
-    uint8_t i;
-    uint8_t j;
-    uint8_t r;
+/* Monta la SD. 0 si va bien. */
+static uint8_t mount_sd(void) {
+    uint8_t r = rom_sd_init();
 
-    app_count = 0;
-
-    r = rom_sd_init();
     if (r == SD_OK) r = rom_mfs_mount();
     if (r != MFS_OK) {
         uart_print("ERROR: SD (");
         uart_num(r);
         uart_print(")\r\n");
-        return;
+    }
+    return r;
+}
+
+/* Lee la carpeta actual: carpetas primero, luego archivos (sin los vacios).
+ * Con un monitor anterior a v3.2.0, los 16 archivos de mfs_list. */
+static void scan_dir(void) {
+    rom_mfs_fileinfo_t info;
+    uint8_t n;
+    uint8_t i;
+    uint8_t j;
+    uint8_t pass;
+    uint8_t cnt = 0;
+    app_entry_t *e;
+
+    if (has_dirs) {
+        n = rom_fat_readdir_via_zp(ents, 0, MAX_READ);
+        has_up = rom_fat_cwd()[1] != '\0';
+    } else {
+        n = 0;
+        for (i = 0; i < OLD_MAX; i++) {
+            if (rom_mfs_list_via_zp(i, &info) != MFS_OK) continue;
+            e = &ents[n++];
+            for (j = 0; j < 12; j++) e->name[j] = info.name[j];
+            e->name[11] = '\0';
+            e->size = info.size;
+            e->kind = FAT_TYPE_FILE;
+        }
     }
 
-    for (i = 0; i < MAX_APPS; i++) {
-        if (rom_mfs_list_via_zp(i, &info) != MFS_OK || info.size == 0) continue;
-        for (j = 0; j < 12; j++) apps[app_count].name[j] = info.name[j];
-        apps[app_count].name[12] = '\0';
-        apps[app_count].size = info.size;
-        apps[app_count].type = file_type(apps[app_count].name);
-        app_count++;
+    for (pass = FAT_TYPE_DIR; pass != 0xFF; pass--) {
+        for (i = 0; i < n; i++) {
+            e = &ents[i];
+            if (e->kind != pass) continue;
+            if (pass == FAT_TYPE_DIR) {
+                e->type = FT_DIR;
+            } else {
+                if (e->size == 0) continue;
+                e->type = file_type(e->name);
+            }
+            order[cnt++] = i;
+        }
     }
+    app_count = cnt + has_up;
+    selected = 0;
+    scroll_offset = 0;
 }
 
 /* Vuelve al monitor sin que relance BOOT.INI (flag $C004). */
@@ -695,7 +829,7 @@ static void quit_to_monitor(void) {
 
 /* Solo retorna si hay un error. */
 static void launch_app(void) {
-    app_entry_t *a = &apps[selected];
+    app_entry_t *a = entry(selected);
     const char *err;
 
     if (!FT_RUNNABLE(a->type)) {
@@ -749,6 +883,9 @@ static uint8_t read_uart(void) {
     switch (rom_uart_getc()) {
         case 'w': case 'W': case '8': return ACT_UP;
         case 's': case 'S': case '2': return ACT_DOWN;
+        case 'a': case 'A': case '4': return ACT_PGUP;
+        case 'd': case 'D': case '6': return ACT_PGDN;
+        case 0x08: case 0x7F:         return ACT_BACK;
         case 'q': case 'Q':           return ACT_QUIT;
         case 0x0D:                    return ACT_RUN;
     }
@@ -773,12 +910,13 @@ static uint8_t read_joy(void) {
         } else {
             tm1638_display_on();
             display_on = 1;
-            tm1638_show_filename(apps[selected].name);
+            if (app_count) tm1638_show_filename(entry(selected)->name);
         }
     }
-    if (edge & JOY_A_UP)   return ACT_UP;
-    if (edge & JOY_A_DOWN) return ACT_DOWN;
-    if (edge & JOY_A_FIRE) return ACT_RUN;
+    if (edge & JOY_A_UP)    return ACT_UP;
+    if (edge & JOY_A_DOWN)  return ACT_DOWN;
+    if (edge & JOY_A_RIGHT) return ACT_PGDN;
+    if (edge & JOY_A_FIRE)  return ACT_RUN;
     return ACT_NONE;
 }
 
@@ -790,6 +928,9 @@ static uint8_t read_tm(void) {
     switch (key) {
         case TM_KEY_UP:     return ACT_UP;
         case TM_KEY_DOWN:   return ACT_DOWN;
+        case TM_KEY_PGUP:   return ACT_PGUP;
+        case TM_KEY_PGDN:   return ACT_PGDN;
+        case TM_KEY_BACK:   return ACT_BACK;
         case TM_KEY_SELECT: return ACT_RUN;
         case TM_KEY_QUIT:   return ACT_QUIT;
     }
@@ -800,12 +941,82 @@ static void move_to(uint8_t n) {
     uint8_t old = selected;
 
     selected = n;
-    draw_row(old);
-    draw_row(n);
+    if ((old ^ n) & (uint8_t)~(PAGE_ROWS - 1)) {
+        draw_list();                /* otra pagina */
+    } else {
+        draw_row(old);
+        draw_row(n);
+    }
     draw_detail();
     place_icon();
     uart_show_list();
-    tm1638_show_filename(apps[n].name);
+    tm1638_show_filename(entry(n)->name);
+}
+
+static uint8_t same_name(const char *a, const char *b) {
+    while (*a && *a == *b) {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+/* Pantalla y UART de la carpeta recien leida. */
+static void show_dir(void) {
+    if (app_count == 0) {
+        draw_path();
+        draw_panel(LIST_L, LIST_R);
+        draw_panel(DET_L, DET_R);
+        label(4, 13, "NO HAY APLICACIONES", PAL_ACCENT);
+        label(3, 16, "Revisa la SD (FAT16/FAT32)", PAL_TEXT);
+        label(4, 18, "y pulsa RESET o Q / K7", PAL_MUTED);
+        draw_help();
+        uart_print("\r\n  NO HAY APLICACIONES. Revisa la SD (FAT16/FAT32).\r\n"
+                   "  RESET para reintentar, Q para salir.\r\n");
+        tm1638_show_text("NO  FILE");
+        return;
+    }
+    draw_menu();
+    uart_header_done = 0;
+    uart_lines_written = 0;
+    uart_print("\r\n");
+    uart_show_list();
+    tm1638_show_filename(entry(selected)->name);
+}
+
+/* Entra en la carpeta 'name' ("..": la de arriba, y queda seleccionada la
+ * carpeta de la que se viene). */
+static void open_dir(const char *name) {
+    const char *p;
+    const char *last;
+    uint8_t i;
+    uint8_t up = (name[0] == '.');
+
+    came_from[0] = '\0';
+    if (up) {
+        last = p = rom_fat_cwd();
+        for (; *p; p++) {
+            if (*p == '/') last = p + 1;
+        }
+        for (i = 0; i < 11 && last[i]; i++) came_from[i] = last[i];
+        came_from[i] = '\0';
+    }
+    if (rom_fat_cd(name) != MFS_OK) {
+        message("NO SE PUDO ABRIR LA CARPETA", PAL_ACCENT);
+        rom_delay_ms(1500);
+        draw_help();
+        return;
+    }
+    scan_dir();
+    if (up) {
+        for (i = 0; i < app_count; i++) {
+            if (entry(i)->type == FT_DIR && same_name(entry(i)->name, came_from)) {
+                selected = i;
+                break;
+            }
+        }
+    }
+    show_dir();
 }
 
 
@@ -833,21 +1044,10 @@ int main(void) {
     joy_init();
     joy_prev = joy_read();          /* un FIRE ya pulsado no lanza nada */
 
-    scan_apps();
-
-    if (app_count == 0) {
-        label(10, 13, "NO HAY APLICACIONES", PAL_ACCENT);
-        label(7, 16, "Revisa la SD (formato MFS)", PAL_TEXT);
-        label(8, 18, "y pulsa RESET o Q / K7", PAL_MUTED);
-        uart_print("\r\n  NO HAY APLICACIONES. Revisa la SD (MFS).\r\n"
-                   "  RESET para reintentar, Q para salir.\r\n");
-        tm1638_show_text("NO  FILE");
-    } else {
-        draw_menu();
-        uart_print("\r\n");
-        uart_show_list();
-        tm1638_show_filename(apps[0].name);
-    }
+    has_dirs = rom_has_readdir();
+    app_count = 0;
+    if (mount_sd() == MFS_OK) scan_dir();
+    show_dir();
 
     while (1) {
         rom_vc_wait_vblank_end();
@@ -870,10 +1070,29 @@ int main(void) {
             move_to(selected - 1);
         } else if (act == ACT_DOWN && selected < app_count - 1) {
             move_to(selected + 1);
+        } else if (act == ACT_PGUP && selected > 0) {
+            move_to(selected >= PAGE_ROWS ? selected - PAGE_ROWS : 0);
+        } else if (act == ACT_PGDN && app_count > PAGE_ROWS) {
+            /* pagina siguiente; desde la ultima, vuelve a la primera */
+            if ((selected | (PAGE_ROWS - 1)) >= app_count - 1) {
+                move_to(0);
+            } else if (selected + PAGE_ROWS < app_count) {
+                move_to(selected + PAGE_ROWS);
+            } else {
+                move_to(app_count - 1);
+            }
+        } else if (act == ACT_BACK && has_up) {
+            open_dir("..");
         } else if (act == ACT_RUN) {
-            launch_app();
-            uart_show_list();
-            tm1638_show_filename(apps[selected].name);
+            if (entry(selected)->type == FT_UP) {
+                open_dir("..");
+            } else if (entry(selected)->type == FT_DIR) {
+                open_dir(entry(selected)->name);
+            } else {
+                launch_app();
+                uart_show_list();
+                tm1638_show_filename(entry(selected)->name);
+            }
         }
     }
 }

@@ -35,7 +35,8 @@
 #define ICON_CONFIG   3      /* engranaje */
 #define ICON_MUSIC    4      /* nota */
 #define ICON_UNKNOWN  5      /* hoja en blanco */
-#define ICON_COUNT    6
+#define ICON_FOLDER   6      /* carpeta */
+#define ICON_COUNT    7
 
 extern const uint8_t gfx_font[512];    /* 1bpp, $20-$5F */
 extern const uint8_t gfx_logo[576];        /* 1bpp */
