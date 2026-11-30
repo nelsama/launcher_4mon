@@ -549,6 +549,10 @@ typedef struct {
  *   }
  */
 
+/* Patrones de sprite: el core de video tiene 128 (0-127) desde fpga-6502-16k
+ * e4c959b. rom_vc_load_spr_pattern acepta 0-127 y rom_vc_clear_spr_patterns
+ * borra los 128 (monitor v3.2.2). */
+
 /* VIDEO-INICIO: generado por scripts/gen_romvideo.py, no editar a mano */
 /* ===========================================================================
  * 4. VIDEO EN ROM (monitor v2.8.0 o posterior)
