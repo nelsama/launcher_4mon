@@ -549,9 +549,30 @@ typedef struct {
  *   }
  */
 
-/* Patrones de sprite: el core de video tiene 128 (0-127) desde fpga-6502-16k
- * e4c959b. rom_vc_load_spr_pattern acepta 0-127 y rom_vc_clear_spr_patterns
- * borra los 128 (monitor v3.2.2). */
+/* Novedades del core de video (las constantes VC_* estan en el video.h de
+ * videocore-6502-cc65):
+ *
+ * - Patrones de sprite: 128 (0-127) desde fpga-6502-16k e4c959b.
+ *   rom_vc_load_spr_pattern acepta 0-127 y rom_vc_clear_spr_patterns borra
+ *   los 128 (monitor v3.2.2).
+ *
+ * - 8 paletas de fondo y 8 de sprite (monitor v3.3.0). PAL_PTR ($D813) es de
+ *   6 bits: 0-15 fondo 0-3, 16-31 sprite 0-3, 32-47 fondo 4-7, 48-63
+ *   sprite 4-7. rom_vc_pal_set_bg/spr y rom_vc_pal_load_bg/spr aceptan
+ *   paleta 0-7 (y para sprites tambien $08-$0B, VC_SPPAL_4..7) y calculan la
+ *   entrada; rom_vc_put_str_pal acepta paleta 0-7.
+ *   En los FLAGS del sprite la paleta no es contigua: bits 1:0 = paleta(1:0)
+ *   y bit 3 = paleta(2) (el bit 2 es el bit 8 de X). rom_vc_sprite16_set
+ *   respeta el bit 3.
+ *
+ * - Atributo de celda (monitor v3.3.0): bits 2:0 = paleta (0-7), bit 4 =
+ *   SOLIDO, bit 5 = FLIP_X, bit 6 = FLIP_Y, bit 7 = PRIO (la celda tapa a
+ *   los sprites); bit 3 reservado. rom_vc_set_cell_attr(col, fila, paleta,
+ *   flags) los combina (flags = bits 7:4).
+ *
+ * Con un bitstream anterior (4+4 paletas, sin flips de tile) esos bits se
+ * ignoran: las paletas 4-7 se ven como 0-3, y como su PAL_PTR era de 5 bits,
+ * escribir las paletas 4-7 pisa las 0-3. */
 
 /* VIDEO-INICIO: generado por scripts/gen_romvideo.py, no editar a mano */
 /* ===========================================================================
@@ -575,6 +596,11 @@ typedef struct {
 #define rom_vc_present() \
     (*(const uint8_t*)0xBE40 == 0x56 && *(const uint8_t*)0xBE41 == 0x43 && \
      *(const uint8_t*)0xBE42 != 0)
+
+/* Version de la tabla: 1 = monitor v2.8.0+; 2 = v3.3.0+, con las rutinas de
+ * 8+8 paletas (paleta 0-7 en pal_set/pal_load/put_str_pal y bit 3 de FLAGS
+ * respetado en sprite16_set) */
+#define rom_vc_version()  (*(const uint8_t*)0xBE42)
 
 /* Para rom_vc_sprite_set */
 typedef struct {
